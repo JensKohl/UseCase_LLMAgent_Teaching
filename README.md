@@ -185,6 +185,24 @@ The agent may never invent facts: everything must come from `data/master_cv.md` 
 thoughts, tool calls with their inputs, results, token counts, and the sub-agent hand-off.
 The web page has a **Short / Full** switch. Debugging an agent means reading its trace.
 
+**Colour code of the web log** (defined in `ui/index.html`; each kind of event has its own font and colour):
+
+| Who / what | Colour | Font | Shown in Short mode? |
+|---|---|---|---|
+| **You** (your messages) | blue `#7cc4ff` | bold sans-serif | yes |
+| **Agent says** (answers to you) | green `#5fcf80` | serif | yes |
+| **Agent asks you** (`ask_user`) | orange `#ffb086` | bold sans-serif | yes |
+| **LLM call** (what is sent to the model) | grey `#8a9bb0` | small italic | Full only |
+| **LLM decision** (tool or final answer?) | purple `#c3a6ff` | small italic | Full only |
+| **Thought** (text the model writes next to a tool request) | light grey `#aab7c4` | italic serif | Full only |
+| **Skill loaded** (`load_skill`) | light purple `#e6c8ff` on dark purple | bold monospace | yes |
+| **Tool call** (the agent's action) | amber `#ffcf6e` | monospace | yes |
+| **Tool result** (what the tool returned) | green `#8fd0a0` | monospace | yes |
+| **Sub-agent** start / end | pink `#f29ac0`, dashed line | bold sans-serif | yes |
+| **Error** | red `#ff7b7b` | bold sans-serif | yes |
+
+Rule of thumb: *sans-serif = people (you), serif = the agent speaking, monospace = the agent acting (code, tools), small italic = the model's inner workings.*
+
 ---
 
 ## 4. Choose your LLM provider
