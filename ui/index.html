@@ -215,7 +215,7 @@ function drawTrace() {
     d.style.marginLeft = (e.indent * 3) + "px";
     let text = mode === "full" ? e.full : e.text;
     if (mode === "short" && text.length > 220 && LABEL[e.kind]) text = text.slice(0, 220) + " …";  // chat lines: short
-    d.textContent = (LABEL[e.kind] || "") + text.replace(/**/g, "");  // drop Markdown bold markers
+    d.textContent = (LABEL[e.kind] || "") + text.replaceAll("**", "");  // drop Markdown bold markers
     box.appendChild(d);
   }
   box.scrollTop = 1e9;
