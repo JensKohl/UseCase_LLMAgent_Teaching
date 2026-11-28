@@ -113,7 +113,68 @@ import evals  # noqa: E402
 
 results.append(check("eval checks tell good and bad runs apart", evals.selftest()))
 
-# 8) Job API (needs internet; reports SKIP instead of failing when offline)
+# 8) THE WHOLE AGENT LOOP, offline: a tiny fake "LLM server" speaks the OpenAI-compatible format.
+#    First it asks for a tool, then (after seeing the tool result) it gives the final answer.
+#    This tests llm.py + agent.py + tools.py together over real HTTP, without any API key.
+import threading  # noqa: E402
+from http.server import BaseHTTPRequestHandler, HTTPServer  # noqa: E402
+
+import agent  # noqa: E402
+
+
+class FakeLLM(BaseHTTPRequestHandler):
+    requests = []  # every request body the "provider" received
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        FakeLLM.requests.append(body)
+        if any(m["role"] == "tool" for m in body["messages"]):
+            message = {"role": "assistant", "content": "I looked at the folder.", "refusal": None}
+        else:
+            # Quirks of real providers on purpose: an EMPTY tool-call id and an extra field "refusal".
+            call = {"id": "", "type": "function", "function": {"name": "list_files", "arguments": "{}"}}
+            message = {"role": "assistant", "content": None, "refusal": None, "tool_calls": [call]}
+        answer = json.dumps({"choices": [{"message": message}], "usage": {"total_tokens": 42}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(answer)))
+        self.end_headers()
+        self.wfile.write(answer)
+
+    def log_message(self, *args):
+        pass
+
+
+server = HTTPServer(("127.0.0.1", 0), FakeLLM)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+saved_env = dict(os.environ)
+os.environ.update(
+    LLM_PROVIDER="", LLM_BASE_URL=f"http://127.0.0.1:{server.server_port}", LLM_MODEL="fake", LLM_API_KEY="x"
+)
+try:
+    conversation = [{"role": "system", "content": "test"}, {"role": "user", "content": "What files do I have?"}]
+    agent.STATS.reset()
+    final_answer = agent.run_loop(conversation, max_steps=5)
+finally:
+    server.shutdown()
+    os.environ.clear()
+    os.environ.update(saved_env)
+
+second_request = FakeLLM.requests[-1]["messages"]
+assistant_sent = next(m for m in second_request if m["role"] == "assistant")
+tool_sent = next(m for m in second_request if m["role"] == "tool")
+results.append(check("agent loop: tool call, tool result, final answer", final_answer == "I looked at the folder."))
+results.append(check("agent loop counts calls and tokens", agent.STATS.llm_calls == 2 and agent.STATS.tokens == 84))
+results.append(
+    check(
+        "only standard fields are sent back to the provider",
+        set(assistant_sent) <= {"role", "content", "tool_calls"}
+        and set(tool_sent) == {"role", "tool_call_id", "content"},
+        f"{assistant_sent} {tool_sent}",
+    )
+)
+results.append(check("empty tool-call id is replaced by a usable one", bool(tool_sent["tool_call_id"])))
+
+# 9) Job API (needs internet; reports SKIP instead of failing when offline)
 try:
     out = json.loads(tools.run_tool("search_jobs_arbeitsagentur", {"was": "Controller", "wo": "München", "size": 3}))
     results.append(check("Arbeitsagentur API returns jobs", len(out["jobs"]) > 0))

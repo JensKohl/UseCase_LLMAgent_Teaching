@@ -75,6 +75,27 @@ def get_settings():
 # ---------------------------------------------------------------------------
 # 2) THE ONE FUNCTION THAT TALKS TO THE LLM
 # ---------------------------------------------------------------------------
+def _api_messages(messages):
+    """Keep only the fields every provider accepts.
+
+    Why? The answers we store in `messages` can contain extra fields that one provider adds
+    (for example "refusal" or "annotations"). Some providers reject unknown fields when we send the
+    conversation back, so we send only the standard ones.
+    """
+    cleaned = []
+    for m in messages:
+        if m["role"] == "assistant":
+            message = {"role": "assistant", "content": m.get("content") or ""}
+            if m.get("tool_calls"):
+                message["tool_calls"] = m["tool_calls"]
+        elif m["role"] == "tool":
+            message = {"role": "tool", "tool_call_id": m["tool_call_id"], "content": m["content"]}
+        else:
+            message = {"role": m["role"], "content": m["content"]}
+        cleaned.append(message)
+    return cleaned
+
+
 def chat(messages, tools=None, model=None, temperature=0.3):
     """Send the conversation to the LLM and return its answer (one "assistant message").
 
@@ -92,7 +113,7 @@ def chat(messages, tools=None, model=None, temperature=0.3):
 
     body = {
         "model": model or default_model,
-        "messages": messages,
+        "messages": _api_messages(messages),
         "temperature": temperature,  # low = more factual/consistent, high = more creative
     }
     if tools:

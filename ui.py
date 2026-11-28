@@ -21,6 +21,7 @@ import contextlib
 import json
 import mimetypes
 import os
+import shutil
 import sys
 import threading
 import time
@@ -199,7 +200,9 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8")
     llm.load_env()
     if not os.environ.get("LLM_BASE_URL") and not os.environ.get("LLM_PROVIDER"):
-        os.environ["LLM_PROVIDER"] = "claude-cli"  # no .env -> use the Claude login
+        if not shutil.which("claude"):
+            raise SystemExit("No LLM configured. Copy `env.example` to `.env` and fill in your provider and API key.")
+        os.environ["LLM_PROVIDER"] = "claude-cli"  # no .env -> teacher test mode: use the Claude login
         os.environ.setdefault("LLM_MODEL", "sonnet")
         print("No .env found: using your Claude login (LLM_PROVIDER=claude-cli).")
 

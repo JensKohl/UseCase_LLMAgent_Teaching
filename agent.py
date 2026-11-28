@@ -143,7 +143,7 @@ def execute_tool_call(call, messages, indent="", verbose=False):
     )
 
     # OBSERVE: the result becomes a new message with role "tool", so the LLM sees it in the next round.
-    messages.append({"role": "tool", "tool_call_id": call.get("id", name), "name": name, "content": result})
+    messages.append({"role": "tool", "tool_call_id": call.get("id") or name, "name": name, "content": result})
 
 
 # ---------------------------------------------------------------------------
