@@ -22,6 +22,9 @@ NO EXTERNAL LIBRARIES: we only use Python's built-in `urllib` and `json`.
 
 import json
 import os
+import re
+import shutil
+import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -49,6 +52,7 @@ def load_env(path=".env"):
 
 
 def _env_provider():
+    """Return "claude-cli" (test mode, see section 3) or "" (normal API mode)."""
     load_env()
     return os.environ.get("LLM_PROVIDER", "").lower()
 
@@ -56,15 +60,14 @@ def _env_provider():
 def get_settings():
     """Return (base_url, model, api_key) and complain clearly if something is missing."""
     load_env()
-    if os.environ.get("LLM_PROVIDER", "").lower() == "claude-cli":
+    if _env_provider() == "claude-cli":
         return "claude-cli", os.environ.get("LLM_MODEL", ""), ""  # no URL/key needed, see below
     base_url = os.environ.get("LLM_BASE_URL", "").rstrip("/")
     model = os.environ.get("LLM_MODEL", "")
     api_key = os.environ.get("LLM_API_KEY", "")
     if not base_url or not model:
         raise SystemExit(
-            "Missing settings. Copy `env.example` to `.env` and fill in LLM_BASE_URL, "
-            "LLM_MODEL and LLM_API_KEY."
+            "Missing settings. Copy `env.example` to `.env` and fill in LLM_BASE_URL, LLM_MODEL and LLM_API_KEY."
         )
     return base_url, model, api_key
 
@@ -121,9 +124,11 @@ def chat(messages, tools=None, model=None, temperature=0.3):
                 print(f"   (provider busy: HTTP {e.code}; waiting {wait}s and retrying)")
                 time.sleep(wait)
                 continue
-            raise SystemExit(f"LLM request failed: HTTP {e.code}\n{detail}")
+            raise SystemExit(f"LLM request failed: HTTP {e.code}\n{detail}") from None
         except urllib.error.URLError as e:
-            raise SystemExit(f"Could not reach the LLM server ({e.reason}). Check LLM_BASE_URL / internet.")
+            raise SystemExit(f"Could not reach the LLM server ({e.reason}). Check LLM_BASE_URL / internet.") from None
+
+    raise SystemExit("LLM request failed after several retries.")  # only reached if every attempt was "busy"
 
 
 # ---------------------------------------------------------------------------
@@ -134,10 +139,6 @@ def chat(messages, tools=None, model=None, temperature=0.3):
 # EMULATE it: we describe the tools in the prompt and ask the model to answer with a JSON block.
 # Great for testing; for students the normal API route above is the real thing.
 def _chat_via_claude_cli(messages, tools, model):
-    import re
-    import shutil
-    import subprocess
-
     exe = shutil.which("claude")
     if not exe:
         raise SystemExit("LLM_PROVIDER=claude-cli needs the `claude` program (Claude Code) on your PATH.")
@@ -167,8 +168,17 @@ def _chat_via_claude_cli(messages, tools, model):
         )
     prompt = "\n\n".join(parts) + "\n\n" + protocol + "\n\nNow write your next reply."
 
-    cmd = [exe, "-p", "--tools", "", "--no-session-persistence", "--output-format", "json",
-           "--system-prompt", "You are the language model inside a custom agent program. Follow the protocol exactly."]
+    cmd = [
+        exe,
+        "-p",
+        "--tools",
+        "",
+        "--no-session-persistence",
+        "--output-format",
+        "json",
+        "--system-prompt",
+        "You are the language model inside a custom agent program. Follow the protocol exactly.",
+    ]
     chosen = model or os.environ.get("LLM_MODEL", "")
     if chosen:
         cmd += ["--model", chosen]
@@ -183,9 +193,16 @@ def _chat_via_claude_cli(messages, tools, model):
         try:
             calls = json.loads(match.group(1)).get("tool_calls", [])
             message["tool_calls"] = [
-                {"id": f"call_{i}", "type": "function",
-                 "function": {"name": c["name"], "arguments": json.dumps(c.get("arguments", {}), ensure_ascii=False)}}
-                for i, c in enumerate(calls)]
+                {
+                    "id": f"call_{i}",
+                    "type": "function",
+                    "function": {
+                        "name": c["name"],
+                        "arguments": json.dumps(c.get("arguments", {}), ensure_ascii=False),
+                    },
+                }
+                for i, c in enumerate(calls)
+            ]
             message["content"] = ""
         except (json.JSONDecodeError, KeyError, TypeError):
             pass  # not valid tool JSON -> treat as normal text

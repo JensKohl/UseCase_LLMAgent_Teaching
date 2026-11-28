@@ -24,25 +24,70 @@ WHAT MAKES SOMETHING AN "AGENT"?
 
 import argparse
 import json
+import sys
+from datetime import date
 
 import llm
 import subagents
 import tools
 
-ROOT_MODEL = None   # None = use LLM_MODEL from .env
-MAX_STEPS = 25      # SAFETY: stop endless loops (and endless costs)
+# SAFETY: the loop stops after this many steps, so a confused agent cannot run (and cost money) forever.
+MAX_STEPS = 25
 
 # OBSERVABILITY: every "inside" event (tool call, result, sub-agent start) goes through trace().
 # The terminal prints it with --verbose; the web page (ui.py) sets TRACE_HOOK to show it in a side panel.
 TRACE_HOOK = None
 
+# How many characters of a tool input/result the SHORT log shows (the web page can show everything).
+SHORT_LIMIT = 200
+
 
 def trace(kind, text, indent="", verbose=False, full=None):
-    """text = short one-line version; full = complete version (the web page has a Short/Full switch)."""
+    """Report one event of the agent's work.
+
+    kind    : "step", "thought", "call", "result" or "subagent" (the web page colours them differently)
+    text    : short one-line version
+    full    : complete version (the web page has a Short/Full switch); defaults to `text`
+    indent  : spaces in front, so sub-agent events appear nested
+    verbose : True = also print to the terminal
+    """
     if TRACE_HOOK:
         TRACE_HOOK(kind, text, indent, full if full is not None else text)
     if verbose:
         print(f"{indent}{text}")
+
+
+# ---------------------------------------------------------------------------
+# ONE TOOL CALL: ACT + OBSERVE
+# ---------------------------------------------------------------------------
+def execute_tool_call(call, messages, indent="", verbose=False):
+    """Run ONE tool the LLM asked for and add the result to the conversation.
+
+    `call` looks like {"id": "...", "function": {"name": "read_file", "arguments": "{\"path\": \"a.md\"}"}}
+    Note: the LLM sends the arguments as a TEXT in JSON format, so we must convert them with json.loads.
+    """
+    name = call["function"]["name"]
+    try:
+        arguments = json.loads(call["function"].get("arguments") or "{}")
+    except json.JSONDecodeError:
+        arguments = {}  # the LLM wrote broken JSON: run the tool without arguments; its error message teaches the LLM
+
+    arguments_text = json.dumps(arguments, ensure_ascii=False)
+    trace(
+        "call",
+        f"  -> TOOL CALL: {name}({arguments_text[:SHORT_LIMIT]})",
+        indent,
+        verbose,
+        full=f"  -> TOOL CALL: {name}\n" + json.dumps(arguments, ensure_ascii=False, indent=2),
+    )
+
+    result = tools.run_tool(name, arguments)  # <- the ONLY place where a tool really runs
+
+    shortened = result[:SHORT_LIMIT].replace("\n", " ") + ("..." if len(result) > SHORT_LIMIT else "")
+    trace("result", f"  <- RESULT: {shortened}", indent, verbose, full="  <- RESULT:\n" + result)
+
+    # OBSERVE: the result becomes a new message with role "tool", so the LLM sees it in the next round.
+    messages.append({"role": "tool", "tool_call_id": call.get("id", name), "name": name, "content": result})
 
 
 # ---------------------------------------------------------------------------
@@ -53,6 +98,8 @@ def run_loop(messages, tool_names=None, model=None, max_steps=MAX_STEPS, verbose
 
     messages   : the conversation so far (a list; we ADD to it = this is the agent's short-term memory)
     tool_names : which tools the LLM may use (None = all). Restricting tools = least privilege.
+    model      : which LLM to use (None = the one from .env)
+    max_steps  : safety limit for the number of rounds
     """
     schemas = tools.get_schemas(tool_names)
 
@@ -62,32 +109,21 @@ def run_loop(messages, tool_names=None, model=None, max_steps=MAX_STEPS, verbose
         usage = reply.pop("_usage", {})
         messages.append(reply)  # the LLM's answer becomes part of the memory
 
-        # trace() decides what to do with the event: print it (--verbose) and/or show it on the web page.
         trace("step", f"[step {step}] tokens used: {usage.get('total_tokens', '?')}", indent, verbose)
 
-        # 2. DECIDE: no tool requested -> we are done
+        # 2. DECIDE: no tool requested -> this is the final answer, we are done
         tool_calls = reply.get("tool_calls") or []
         if not tool_calls:
             return reply.get("content") or ""
 
         # (Some models also write a short thought together with the tool request.)
-        if reply.get("content"):
-            trace("thought", f"  thought: {reply['content'][:300]}", indent, verbose, full="  thought: " + reply["content"])
+        thought = reply.get("content")
+        if thought:
+            trace("thought", f"  thought: {thought[:300]}", indent, verbose, full="  thought: " + thought)
 
-        # 3. ACT + 4. OBSERVE: run every requested tool, add each result as a "tool" message
+        # 3. ACT + 4. OBSERVE: run every requested tool; then the `for` loop goes back to step 1
         for call in tool_calls:
-            name = call["function"]["name"]
-            try:
-                arguments = json.loads(call["function"].get("arguments") or "{}")
-            except json.JSONDecodeError:
-                arguments = {}
-            args_text = json.dumps(arguments, ensure_ascii=False)
-            trace("call", f"  -> TOOL CALL: {name}({args_text[:200]})", indent, verbose,
-                  full=f"  -> TOOL CALL: {name}" + chr(10) + json.dumps(arguments, ensure_ascii=False, indent=2))
-            result = tools.run_tool(name, arguments)
-            trace("result", f"  <- RESULT: {result[:200].replace(chr(10), ' ')}{'...' if len(result) > 200 else ''}", indent, verbose,
-                  full="  <- RESULT:" + chr(10) + result)
-            messages.append({"role": "tool", "tool_call_id": call.get("id", name), "name": name, "content": result})
+            execute_tool_call(call, messages, indent, verbose)
 
     return "(Stopped: maximum number of steps reached. Try a smaller task.)"
 
@@ -96,10 +132,11 @@ def run_loop(messages, tool_names=None, model=None, max_steps=MAX_STEPS, verbose
 # THE SYSTEM PROMPT: the first message, sets role, rules and the skill menu
 # ---------------------------------------------------------------------------
 def build_system_prompt():
+    """Assemble the standing instructions: role + guardrails + the menu of skills."""
     with open(f"{tools.SKILLS_DIR}/00_GUARDRAILS.md", encoding="utf-8") as f:
         guardrails = f.read()
     return f"""You are "Career Coach", a friendly career and job-application agent that also TEACHES
-economics students how LLM agents work. Today is {tools.date.today().isoformat()}.
+economics students how LLM agents work. Today is {date.today().isoformat()}.
 
 {guardrails}
 
@@ -114,13 +151,15 @@ Start the very first conversation by briefly greeting the student and asking wha
 """
 
 
+# ---------------------------------------------------------------------------
+# THE TERMINAL CHAT
+# ---------------------------------------------------------------------------
 def main():
-    parser = argparse.ArgumentParser(description="Career & Job Application Agent (teaching project)")
+    parser = argparse.ArgumentParser(description="Career Coach agent (teaching project)")
     parser.add_argument("--verbose", "-v", action="store_true", help="show tool calls, tokens and sub-agent steps")
     args = parser.parse_args()
 
     # Windows terminals often use an old encoding; this makes umlauts (ä ö ü ß) display correctly.
-    import sys
     sys.stdout.reconfigure(encoding="utf-8")
 
     subagents.RUN_LOOP = run_loop  # give the sub-agent access to the same loop (no copy-paste!)

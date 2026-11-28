@@ -1,0 +1,19 @@
+# pyproject.toml -- project settings. This project has NO third-party dependencies.
+# The [tool.ruff] part only configures the optional code-style checker "ruff" (used by the teacher, not needed to run the agent):
+#     uvx ruff check .        # find style problems
+#     uvx ruff format .       # tidy the layout automatically
+
+[project]
+name = "career-coach-agent"
+version = "0.1.0"
+description = "Teaching project: how LLM agents work, shown with a career-coach agent. Standard library only."
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+# E/W = pycodestyle, F = unused code, I = import order, B = likely bugs, UP = modern Python,
+# SIM/RET/PIE/C4 = simplifications, N = naming, D100 = every file needs an explanation at the top
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "C4", "N", "D100", "RET", "PIE"]

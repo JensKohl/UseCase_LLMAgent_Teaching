@@ -32,7 +32,7 @@ from datetime import date
 from html.parser import HTMLParser
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(ROOT, "data")        # the ONLY folder the agent may read/write
+DATA_DIR = os.path.join(ROOT, "data")  # the ONLY folder the agent may read/write
 SKILLS_DIR = os.path.join(ROOT, "skills")
 TEMPLATE_DIR = os.path.join(ROOT, "templates")
 
@@ -48,6 +48,7 @@ def tool(description, parameters, required=()):
     parameters : {"param_name": {"type": "string", "description": "..."}}  (JSON-Schema format)
     required   : names of parameters that must be given
     """
+
     def register(func):
         REGISTRY[func.__name__] = {
             "schema": {
@@ -58,6 +59,7 @@ def tool(description, parameters, required=()):
             "function": func,
         }
         return func
+
     return register
 
 
@@ -81,6 +83,7 @@ def run_tool(name, arguments):
 # agent.py / ui.py can replace this function (the web UI does).
 # ---------------------------------------------------------------------------
 def terminal_ask(question):
+    """Default way to ask the student: print the question in the terminal and wait for typed input."""
     return input(f"\n  ? {question}\n  > ")
 
 
@@ -91,6 +94,11 @@ ASK_HANDLER = terminal_ask
 # SAFETY HELPER (a CODE guardrail): paths must stay inside data/
 # ---------------------------------------------------------------------------
 def safe_path(relative_path):
+    """Turn "jobs/a.md" into a full path, but REFUSE anything that leaves the data/ folder (e.g. "../tools.py").
+
+    Why? The LLM decides which file name to use. If it were tricked (or just confused), it could
+    read or overwrite other files on your computer. This check makes that impossible.
+    """
     full = os.path.abspath(os.path.join(DATA_DIR, relative_path))
     if not full.startswith(DATA_DIR + os.sep) and full != DATA_DIR:
         raise ValueError("Access denied: the agent may only use files inside the data/ folder.")
@@ -126,10 +134,14 @@ def skill_index():
     return "\n".join(lines)
 
 
-@tool("Load the full step-by-step instructions of a skill. Call this BEFORE starting a task that matches a skill.",
-      {"name": {"type": "string", "description": "skill name from the skill list, e.g. 'build_resume'"}},
-      required=["name"])
+@tool(
+    "Load the full step-by-step instructions of a skill. Call this BEFORE starting a task that matches a skill.",
+    {"name": {"type": "string", "description": "skill name from the skill list, e.g. 'build_resume'"}},
+    required=["name"],
+)
 def load_skill(name):
+    """Return the text of skills/<name>.md. This is how the agent "reads the manual" for a task."""
+    # os.path.basename removes any folders from the name: a skill name can never point outside skills/.
     path = os.path.join(SKILLS_DIR, os.path.basename(name) + ".md")
     if not os.path.exists(path):
         return f"ERROR: no skill called '{name}'. Available skills:\n{skill_index()}"
@@ -137,19 +149,26 @@ def load_skill(name):
         return f.read()
 
 
-@tool("List files inside the data/ folder (optionally a subfolder such as 'jobs').",
-      {"folder": {"type": "string", "description": "subfolder of data/, default is data/ itself"}})
+@tool(
+    "List files inside the data/ folder (optionally a subfolder such as 'jobs').",
+    {"folder": {"type": "string", "description": "subfolder of data/, default is data/ itself"}},
+)
 def list_files(folder=""):
+    """Show the names of the files in data/ (or one subfolder), so the agent knows what already exists."""
     full = safe_path(folder)
     if not os.path.isdir(full):
         return "(folder does not exist)"
     return "\n".join(sorted(os.listdir(full))) or "(empty)"
 
 
-@tool("Read a text file from the data/ folder, e.g. 'master_cv.md', 'jobs/job_1.md'. "
-      "Use path 'MASTER_CV' to read the master CV (falls back to the sample CV automatically).",
-      {"path": {"type": "string", "description": "path relative to data/"}}, required=["path"])
+@tool(
+    "Read a text file from the data/ folder, e.g. 'master_cv.md', 'jobs/job_1.md'. "
+    "Use path 'MASTER_CV' to read the master CV (falls back to the sample CV automatically).",
+    {"path": {"type": "string", "description": "path relative to data/"}},
+    required=["path"],
+)
 def read_file(path):
+    """Read a file from data/. The special name MASTER_CV picks master_cv.md or, if missing, the sample."""
     full = master_cv_path() if path == "MASTER_CV" else safe_path(path)
     if not os.path.exists(full):
         return f"ERROR: file '{path}' does not exist. Files here: {list_files(os.path.dirname(path))}"
@@ -158,12 +177,17 @@ def read_file(path):
     return text if len(text) < 20000 else text[:20000] + "\n...[truncated]"
 
 
-@tool("Write a text file into the data/ folder (creates folders). Overwriting an existing file "
-      "needs the student's confirmation (the tool asks automatically).",
-      {"path": {"type": "string", "description": "path relative to data/, e.g. 'resume.md'"},
-       "content": {"type": "string", "description": "full text of the file"}},
-      required=["path", "content"])
+@tool(
+    "Write a text file into the data/ folder (creates folders). Overwriting an existing file "
+    "needs the student's confirmation (the tool asks automatically).",
+    {
+        "path": {"type": "string", "description": "path relative to data/, e.g. 'resume.md'"},
+        "content": {"type": "string", "description": "full text of the file"},
+    },
+    required=["path", "content"],
+)
 def write_file(path, content):
+    """Save text to data/<path>. Existing personal files are only overwritten after the student says yes."""
     full = safe_path(path)
     # Human-in-the-loop guardrail: never silently destroy the student's work.
     is_scratch = path.startswith(("jobs/", "output/"))
@@ -177,16 +201,20 @@ def write_file(path, content):
     return f"OK: wrote {len(content)} characters to data/{path}"
 
 
-@tool("Ask the student a question and wait for the typed answer. Use it whenever information is missing "
-      "(never guess!). Ask ONE question at a time.",
-      {"question": {"type": "string", "description": "the question, in the student's language"}},
-      required=["question"])
+@tool(
+    "Ask the student a question and wait for the typed answer. Use it whenever information is missing "
+    "(never guess!). Ask ONE question at a time.",
+    {"question": {"type": "string", "description": "the question, in the student's language"}},
+    required=["question"],
+)
 def ask_user(question):
+    """Human-in-the-loop: the agent hands a question to the student and gets the typed answer back."""
     return ASK_HANDLER(question)
 
 
 @tool("Return today's date (LLMs do not know it by themselves).", {})
 def today():
+    """LLMs do not know today's date, so the agent can look it up with this tool."""
     return date.today().isoformat()
 
 
@@ -198,69 +226,107 @@ BA_HEADERS = {"X-API-Key": "jobboerse-jobsuche", "User-Agent": "resumeagent-teac
 
 
 def _get_json(url, headers):
+    """Download a web address and convert the JSON answer into Python dictionaries and lists."""
     request = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(request, timeout=30) as response:
         return json.loads(response.read().decode("utf-8"))
 
 
-@tool("Search job offers at the German Federal Employment Agency (Bundesagentur fuer Arbeit, official public API). "
-      "Returns a compact list; use get_job_details for the full text.",
-      {"was": {"type": "string", "description": "job title / keywords, e.g. 'Controller'"},
-       "wo": {"type": "string", "description": "city or postal code with German spelling and umlauts, e.g. 'München' (NOT 'Muenchen')"},
-       "umkreis": {"type": "integer", "description": "radius in km (default 25)"},
-       "arbeitszeit": {"type": "string", "description": "optional: vz=full-time, tz=part-time, ho=home office"},
-       "angebotsart": {"type": "string", "description": "optional: 1=job, 4=apprenticeship, 34=internship, 2=self-employed"},
-       "befristung": {"type": "string", "description": "optional: 1=fixed-term, 2=permanent"},
-       "page": {"type": "integer", "description": "page number, starts at 1"},
-       "size": {"type": "integer", "description": "results per page (max 50, default 10)"}},
-      required=["was"])
+@tool(
+    "Search job offers at the German Federal Employment Agency (Bundesagentur fuer Arbeit, official public API). "
+    "Returns a compact list; use get_job_details for the full text.",
+    {
+        "was": {"type": "string", "description": "job title / keywords, e.g. 'Controller'"},
+        "wo": {"type": "string", "description": "city or postal code, use umlauts: 'München', not 'Muenchen'"},
+        "umkreis": {"type": "integer", "description": "radius in km (default 25)"},
+        "arbeitszeit": {"type": "string", "description": "optional: vz=full-time, tz=part-time, ho=home office"},
+        "angebotsart": {"type": "string", "description": "optional: 1=job, 4=apprenticeship, 34=internship"},
+        "befristung": {"type": "string", "description": "optional: 1=fixed-term, 2=permanent"},
+        "page": {"type": "integer", "description": "page number, starts at 1"},
+        "size": {"type": "integer", "description": "results per page (max 50, default 10)"},
+    },
+    required=["was"],
+)
 def search_jobs_arbeitsagentur(was, wo="", umkreis=25, arbeitszeit="", angebotsart="", befristung="", page=1, size=10):
-    params = {"was": was, "wo": wo, "umkreis": umkreis, "arbeitszeit": arbeitszeit,
-              "angebotsart": angebotsart, "befristung": befristung, "page": page, "size": min(int(size), 50)}
+    # Collect the search filters; empty ones are dropped below so we only send what the student asked for.
+    params = {
+        "was": was,
+        "wo": wo,
+        "umkreis": umkreis,
+        "arbeitszeit": arbeitszeit,
+        "angebotsart": angebotsart,
+        "befristung": befristung,
+        "page": page,
+        "size": min(int(size), 50),
+    }
     query = urllib.parse.urlencode({k: v for k, v in params.items() if v not in ("", None)})
     data = _get_json(f"{BA_BASE}/pc/v6/jobs?{query}", BA_HEADERS)
+    # The API answer is large. We keep only the few fields the agent needs (saves tokens = saves money).
     jobs = []
     for j in data.get("ergebnisliste", []):
         loc = (j.get("stellenlokationen") or [{}])[0].get("adresse", {})
-        jobs.append({
-            "refnr": j.get("referenznummer"),
-            "title": j.get("stellenangebotsTitel"),
-            "company": j.get("firma"),
-            "city": loc.get("ort"),
-            "published": j.get("datumErsteVeroeffentlichung"),
-            "distance_km": j.get("entfernung"),
-            "url": j.get("externeURL") or f"https://www.arbeitsagentur.de/jobsuche/jobdetail/{j.get('referenznummer')}",
-        })
+        jobs.append(
+            {
+                "refnr": j.get("referenznummer"),
+                "title": j.get("stellenangebotsTitel"),
+                "company": j.get("firma"),
+                "city": loc.get("ort"),
+                "published": j.get("datumErsteVeroeffentlichung"),
+                "distance_km": j.get("entfernung"),
+                "url": j.get("externeURL")
+                or f"https://www.arbeitsagentur.de/jobsuche/jobdetail/{j.get('referenznummer')}",
+            }
+        )
     return json.dumps({"total_found": data.get("maxErgebnisse"), "jobs": jobs}, ensure_ascii=False, indent=1)
 
 
-@tool("Get the full text of one job offer from the Arbeitsagentur using its refnr from the search results.",
-      {"refnr": {"type": "string", "description": "the 'refnr' value of a search result"}}, required=["refnr"])
+@tool(
+    "Get the full text of one job offer from the Arbeitsagentur using its refnr from the search results.",
+    {"refnr": {"type": "string", "description": "the 'refnr' value of a search result"}},
+    required=["refnr"],
+)
 def get_job_details(refnr):
+    """Fetch the complete job text (the search result only contains title, company and place)."""
     encoded = base64.b64encode(refnr.encode("utf-8")).decode("ascii")  # the API wants the refnr Base64-encoded
     d = _get_json(f"{BA_BASE}/pc/v4/jobdetails/{encoded}", BA_HEADERS)
     text = _clean_text(d.get("stellenangebotsBeschreibung", ""))
-    return (f"Title: {d.get('stellenangebotsTitel')}\nCompany: {d.get('firma')}\n"
-            f"Contract: {d.get('vertragsdauer')}\nRef: {refnr}\n\n{text[:6000]}")
+    return (
+        f"Title: {d.get('stellenangebotsTitel')}\nCompany: {d.get('firma')}\n"
+        f"Contract: {d.get('vertragsdauer')}\nRef: {refnr}\n\n{text[:6000]}"
+    )
 
 
-@tool("Fallback job source: search the free Arbeitnow job board (Germany, many English-language jobs, no key).",
-      {"keyword": {"type": "string", "description": "word that must appear in title or description"},
-       "city": {"type": "string", "description": "optional city filter, e.g. 'Berlin'"}}, required=["keyword"])
+@tool(
+    "Fallback job source: search the free Arbeitnow job board (Germany, many English-language jobs, no key).",
+    {
+        "keyword": {"type": "string", "description": "word that must appear in title or description"},
+        "city": {"type": "string", "description": "optional city filter, e.g. 'Berlin'"},
+    },
+    required=["keyword"],
+)
 def search_jobs_arbeitnow(keyword, city=""):
+    """Second source without any key. This API cannot filter, so we download all jobs and filter ourselves."""
     data = _get_json("https://www.arbeitnow.com/api/job-board-api", {"User-Agent": "resumeagent-teaching-project"})
     out = []
     for j in data.get("data", []):
         blob = (j["title"] + " " + j.get("description", "")).lower()
         if keyword.lower() in blob and city.lower() in j.get("location", "").lower():
-            out.append({"title": j["title"], "company": j["company_name"], "city": j.get("location"),
-                        "remote": j.get("remote"), "url": j["url"],
-                        "description": _clean_text(j.get("description", ""))[:1500]})
+            out.append(
+                {
+                    "title": j["title"],
+                    "company": j["company_name"],
+                    "city": j.get("location"),
+                    "remote": j.get("remote"),
+                    "url": j["url"],
+                    "description": _clean_text(j.get("description", ""))[:1500],
+                }
+            )
     return json.dumps(out[:10], ensure_ascii=False, indent=1) if out else "No matching jobs on Arbeitnow."
 
 
 class _TextExtractor(HTMLParser):
     """Turns HTML into plain text by ignoring tags (<script>, <style> are skipped)."""
+
     def __init__(self):
         super().__init__()
         self.parts, self.skip = [], 0
@@ -281,36 +347,57 @@ class _TextExtractor(HTMLParser):
 
 
 def _clean_text(raw_html):
+    """HTML in, readable plain text out (tags removed, special characters like &amp; converted, spaces tidied)."""
     parser = _TextExtractor()
     parser.feed(raw_html)
     text = html.unescape("".join(parser.parts))
     return re.sub(r"\n\s*\n+", "\n\n", re.sub(r"[ \t]+", " ", text)).strip()
 
 
-@tool("Download a web page (e.g. a company career page or job ad) and return its readable text. "
-      "Does not work for sites that block bots (LinkedIn, Indeed, Stepstone): then ask the student to paste the text.",
-      {"url": {"type": "string", "description": "full URL starting with https://"}}, required=["url"])
+@tool(
+    "Download a web page (e.g. a company career page or job ad) and return its readable text. "
+    "Does not work for sites that block bots (LinkedIn, Indeed, Stepstone): then ask the student to paste the text.",
+    {"url": {"type": "string", "description": "full URL starting with https://"}},
+    required=["url"],
+)
 def fetch_url_text(url):
+    """Generic web reader for any job page that does not block programs."""
     if not url.startswith(("http://", "https://")):
         return "ERROR: URL must start with http:// or https://"
     request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 resumeagent-teaching-project"})
     with urllib.request.urlopen(request, timeout=30) as response:
         raw = response.read(1_500_000).decode("utf-8", errors="replace")
     # Many job pages embed machine-readable data ("JSON-LD", type JobPosting). Use it if present.
-    ld = re.findall(r'<script[^>]+application/ld\+json[^>]*>(.*?)</script>', raw, flags=re.S)
+    ld = re.findall(r"<script[^>]+application/ld\+json[^>]*>(.*?)</script>", raw, flags=re.S)
     structured = "\n".join(b.strip()[:3000] for b in ld if "JobPosting" in b)
     text = _clean_text(raw)[:7000]
     return (f"[structured JobPosting data]\n{structured}\n\n" if structured else "") + text
 
 
-@tool("Save a list of jobs as CSV file data/jobs/<filename> (opens in Excel).",
-      {"filename": {"type": "string", "description": "e.g. 'munich_controller.csv'"},
-       "jobs": {"type": "array", "description": "list of job objects",
-                "items": {"type": "object", "properties": {
-                    "title": {"type": "string"}, "company": {"type": "string"}, "city": {"type": "string"},
-                    "url": {"type": "string"}, "refnr": {"type": "string"}, "note": {"type": "string"}}}}},
-      required=["filename", "jobs"])
+@tool(
+    "Save a list of jobs as CSV file data/jobs/<filename> (opens in Excel).",
+    {
+        "filename": {"type": "string", "description": "e.g. 'munich_controller.csv'"},
+        "jobs": {
+            "type": "array",
+            "description": "list of job objects",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "company": {"type": "string"},
+                    "city": {"type": "string"},
+                    "url": {"type": "string"},
+                    "refnr": {"type": "string"},
+                    "note": {"type": "string"},
+                },
+            },
+        },
+    },
+    required=["filename", "jobs"],
+)
 def save_jobs_csv(filename, jobs):
+    """Write the job list as a CSV table (semicolon-separated, so German Excel opens it correctly)."""
     full = safe_path("jobs/" + os.path.basename(filename))
     os.makedirs(os.path.dirname(full), exist_ok=True)
     cols = ["title", "company", "city", "url", "refnr", "note"]
@@ -325,10 +412,22 @@ def save_jobs_csv(filename, jobs):
 # TOOL + CODE GUARDRAIL: render the resume and CHECK it against the master CV
 # ===========================================================================
 LABELS = {  # section headings in both languages
-    "en": {"experience": "Experience", "education": "Education", "skills": "Skills",
-           "languages": "Languages", "profile": "Profile", "projects": "Projects"},
-    "de": {"experience": "Berufserfahrung", "education": "Ausbildung", "skills": "Kenntnisse",
-           "languages": "Sprachen", "profile": "Profil", "projects": "Projekte"},
+    "en": {
+        "experience": "Experience",
+        "education": "Education",
+        "skills": "Skills",
+        "languages": "Languages",
+        "profile": "Profile",
+        "projects": "Projects",
+    },
+    "de": {
+        "experience": "Berufserfahrung",
+        "education": "Ausbildung",
+        "skills": "Kenntnisse",
+        "languages": "Sprachen",
+        "profile": "Profil",
+        "projects": "Projekte",
+    },
 }
 
 
@@ -360,15 +459,21 @@ def verify_grounding(resume, cv_text):
     return warnings
 
 
-@tool("Create the beautiful one-page A4 resume as HTML (data/output/<filename>) from structured data, and "
-      "automatically run the anti-hallucination check against the master CV. Always fix reported warnings.",
-      {"filename": {"type": "string", "description": "e.g. 'resume_en.html'"},
-       "language": {"type": "string", "description": "'en' or 'de'"},
-       "resume": {"type": "object", "description":
-                  "keys: name, title, contact (list of strings), profile (2-3 sentences), "
-                  "experience/education/projects (list of {org, role, period, location, bullets[list of strings]}), "
-                  "skills (list of strings), languages (list of strings)"}},
-      required=["filename", "language", "resume"])
+@tool(
+    "Create the beautiful one-page A4 resume as HTML (data/output/<filename>) from structured data, and "
+    "automatically run the anti-hallucination check against the master CV. Always fix reported warnings.",
+    {
+        "filename": {"type": "string", "description": "e.g. 'resume_en.html'"},
+        "language": {"type": "string", "description": "'en' or 'de'"},
+        "resume": {
+            "type": "object",
+            "description": "keys: name, title, contact (list of strings), profile (2-3 sentences), "
+            "experience/education/projects (list of {org, role, period, location, bullets[list of strings]}), "
+            "skills (list of strings), languages (list of strings)",
+        },
+    },
+    required=["filename", "language", "resume"],
+)
 def render_resume_html(filename, language, resume):
     labels = LABELS.get(language, LABELS["en"])
     e = html.escape
@@ -381,25 +486,35 @@ def render_resume_html(filename, language, resume):
                 f'<div class="entry"><div class="row"><span class="org">{e(it.get("org", ""))}</span>'
                 f'<span class="period">{e(it.get("period", ""))}</span></div>'
                 f'<div class="row"><span class="role">{e(it.get("role", ""))}</span>'
-                f'<span class="loc">{e(it.get("location", ""))}</span></div><ul>{bullets}</ul></div>')
+                f'<span class="loc">{e(it.get("location", ""))}</span></div><ul>{bullets}</ul></div>'
+            )
         return "".join(out)
 
     def section(key, inner):
         return f"<section><h2>{labels[key]}</h2>{inner}</section>" if inner else ""
 
-    chips = lambda items: "".join(f'<span class="chip">{e(s)}</span>' for s in items)
-    body = (section("profile", f"<p>{e(resume.get('profile', ''))}</p>" if resume.get("profile") else "")
-            + section("experience", entries("experience")) + section("projects", entries("projects"))
-            + section("education", entries("education"))
-            + section("skills", chips(resume.get("skills", [])))
-            + section("languages", chips(resume.get("languages", []))))
+    def chips(items):
+        """Small rounded labels, used for skills and languages."""
+        return "".join(f'<span class="chip">{e(item)}</span>' for item in items)
+
+    body = (
+        section("profile", f"<p>{e(resume.get('profile', ''))}</p>" if resume.get("profile") else "")
+        + section("experience", entries("experience"))
+        + section("projects", entries("projects"))
+        + section("education", entries("education"))
+        + section("skills", chips(resume.get("skills", [])))
+        + section("languages", chips(resume.get("languages", [])))
+    )
 
     with open(os.path.join(TEMPLATE_DIR, "resume.html"), encoding="utf-8") as f:
         page = f.read()
-    page = (page.replace("{{LANG}}", language).replace("{{NAME}}", e(resume.get("name", "")))
-            .replace("{{TITLE}}", e(resume.get("title", "")))
-            .replace("{{CONTACT}}", " &nbsp;|&nbsp; ".join(e(c) for c in resume.get("contact", [])))
-            .replace("{{BODY}}", body))
+    page = (
+        page.replace("{{LANG}}", language)
+        .replace("{{NAME}}", e(resume.get("name", "")))
+        .replace("{{TITLE}}", e(resume.get("title", "")))
+        .replace("{{CONTACT}}", " &nbsp;|&nbsp; ".join(e(c) for c in resume.get("contact", [])))
+        .replace("{{BODY}}", body)
+    )
 
     out_path = safe_path("output/" + os.path.basename(filename))
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
@@ -408,7 +523,10 @@ def render_resume_html(filename, language, resume):
 
     with open(master_cv_path(), encoding="utf-8") as f:
         warnings = verify_grounding(resume, f.read())
-    msg = f"OK: saved data/output/{os.path.basename(filename)}. Open it in a browser, then Print -> Save as PDF (A4, margins: none)."
+    msg = (
+        f"OK: saved data/output/{os.path.basename(filename)}. "
+        "Open it in a browser, then Print -> Save as PDF (A4, margins: none)."
+    )
     if warnings:
         msg += "\nGROUNDING WARNINGS (fix these or ask the student; do not ignore):\n- " + "\n- ".join(warnings)
     else:

@@ -17,6 +17,7 @@ LLM: uses your .env. If there is no .env, it falls back to your Claude login (LL
 SECURITY: the server only listens on your own computer (127.0.0.1) and only serves files inside data/.
 """
 
+import contextlib
 import json
 import mimetypes
 import os
@@ -38,22 +39,34 @@ UI_DIR = os.path.join(tools.ROOT, "ui")
 # THE SESSION: one conversation, shared by the page (single-user, local use)
 # ---------------------------------------------------------------------------
 class Session:
+    """Everything the page needs to remember: the conversation, the log events and a pending question."""
+
     def __init__(self):
+        # The lock makes sure two threads (web server + agent) never change the event list at the same moment.
         self.lock = threading.Lock()
         self.reset()
 
     def reset(self):
+        """Start from zero: only the system prompt is in the agent's memory again."""
         self.messages = [{"role": "system", "content": agent.build_system_prompt()}]
-        self.events = []          # everything the page should display, in order
+        self.events = []  # everything the page should display, in order
         self.busy = False
-        self.question = None      # a question the agent asked the student (ask_user tool)
+        self.question = None  # a question the agent asked the student (ask_user tool)
         self.answer = None
         self.answer_ready = threading.Event()
 
     def add(self, kind, text, indent="", full=None):
+        """Append one event (chat message or log line) that the page will fetch on its next poll."""
         with self.lock:
-            self.events.append({"i": len(self.events), "kind": kind, "text": text,
-                                "full": full if full is not None else text, "indent": len(indent)})
+            self.events.append(
+                {
+                    "i": len(self.events),
+                    "kind": kind,
+                    "text": text,
+                    "full": full if full is not None else text,
+                    "indent": len(indent),
+                }
+            )
 
     # --- called by the agent thread --------------------------------------------------------
     def ask(self, question):
@@ -66,6 +79,7 @@ class Session:
         return self.answer
 
     def run_agent(self, text):
+        """Run one agent turn (runs in a background thread so the web page stays responsive)."""
         try:
             self.messages.append({"role": "user", "content": text})
             reply = agent.run_loop(self.messages, verbose=False)
@@ -80,6 +94,7 @@ SESSION = Session()
 
 
 def trace_hook(kind, text, indent, full):
+    """Connected to agent.TRACE_HOOK: forwards every inside-the-agent event to the page."""
     SESSION.add(kind, text.strip(), indent, full.strip())
 
 
@@ -87,10 +102,13 @@ def trace_hook(kind, text, indent, full):
 # THE WEB SERVER
 # ---------------------------------------------------------------------------
 class Handler(BaseHTTPRequestHandler):
+    """Answers the browser's requests. GET = "give me something", POST = "here is something to do"."""
+
     def log_message(self, *args):  # keep the terminal quiet
         pass
 
     def _send(self, body, content_type="application/json", status=200):
+        """Send an HTTP answer (status code, headers, then the content) back to the browser."""
         data = body if isinstance(body, bytes) else body.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -99,9 +117,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _json(self, obj, status=200):
+        """Shortcut: answer with a Python object converted to JSON."""
         self._send(json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8", status)
 
     def do_GET(self):
+        """Routes: / (the page), /api/state (new events), /api/files (file list), /api/file (open one file)."""
         url = urllib.parse.urlparse(self.path)
         query = urllib.parse.parse_qs(url.query)
 
@@ -130,6 +150,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send("not found", "text/plain", 404)
 
     def do_POST(self):
+        """Routes: /api/send (new student message), /api/answer (answer to the agent's question), /api/reset."""
         length = int(self.headers.get("Content-Length", 0))
         body = json.loads(self.rfile.read(length) or b"{}")
         path = urllib.parse.urlparse(self.path).path
@@ -152,10 +173,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    """Connect the web page to the agent and start the local web server."""
     sys.stdout.reconfigure(encoding="utf-8")
     llm.load_env()
     if not os.environ.get("LLM_BASE_URL") and not os.environ.get("LLM_PROVIDER"):
-        os.environ["LLM_PROVIDER"] = "claude-cli"   # no .env -> use the Claude login
+        os.environ["LLM_PROVIDER"] = "claude-cli"  # no .env -> use the Claude login
         os.environ.setdefault("LLM_MODEL", "sonnet")
         print("No .env found: using your Claude login (LLM_PROVIDER=claude-cli).")
 
@@ -167,10 +189,8 @@ def main():
 
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)  # 127.0.0.1 = only this computer
     print(f"Career Coach web page: http://localhost:{PORT}   (Ctrl+C to stop)")
-    try:
+    with contextlib.suppress(KeyboardInterrupt):  # Ctrl+C = normal way to stop
         server.serve_forever()
-    except KeyboardInterrupt:
-        pass
 
 
 if __name__ == "__main__":

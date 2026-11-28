@@ -29,13 +29,23 @@ RUN_LOOP = None
 VERBOSE = False
 
 # Least privilege: the sub-agent may ONLY use these tools (it cannot ask the student or touch the CV).
-JOB_SEARCH_TOOLS = ["search_jobs_arbeitsagentur", "get_job_details", "search_jobs_arbeitnow",
-                    "fetch_url_text", "save_jobs_csv", "write_file", "today"]
+JOB_SEARCH_TOOLS = [
+    "search_jobs_arbeitsagentur",
+    "get_job_details",
+    "search_jobs_arbeitnow",
+    "fetch_url_text",
+    "save_jobs_csv",
+    "write_file",
+    "today",
+]
 
 
 def _say(kind, text):
     """Show a sub-agent event (agent.py provides the trace function, set at start-up)."""
+    # Imported here, not at the top: agent.py imports this file, and two files importing each other
+    # at the top would be a "circular import" error.
     import agent
+
     agent.trace(kind, "  " + text, "", VERBOSE)
 
 
@@ -48,22 +58,31 @@ def run_subagent(name, instructions, task, tool_names, max_steps=15):
         {"role": "user", "content": task},
     ]
     _say("subagent", f"===== SUB-AGENT '{name}' STARTS (fresh memory, tools: {', '.join(tool_names)}) =====")
-    summary = RUN_LOOP(messages, tool_names=tool_names, model=model, max_steps=max_steps,
-                       verbose=VERBOSE, indent="      ")
-    _say("subagent", f"===== SUB-AGENT '{name}' DONE: its {len(messages)} messages are thrown away, "
-                     f"only the summary goes back =====")
+    summary = RUN_LOOP(
+        messages, tool_names=tool_names, model=model, max_steps=max_steps, verbose=VERBOSE, indent="      "
+    )
+    _say(
+        "subagent",
+        f"===== SUB-AGENT '{name}' DONE: its {len(messages)} messages are thrown away, "
+        f"only the summary goes back =====",
+    )
     return summary
 
 
 @tools.tool(
     "Delegate a web job search to a specialised sub-agent. It searches German job portals with the given "
     "criteria, reads the details, saves the offers as files in data/jobs/ and returns a short list.",
-    {"criteria": {"type": "string", "description":
-                  "All search wishes in plain words: job title/keywords, city, radius, full/part-time, "
-                  "permanent/fixed-term, internship?, language, number of jobs wanted (default 8)"}},
-    required=["criteria"])
+    {
+        "criteria": {
+            "type": "string",
+            "description": "All search wishes in plain words: job title/keywords, city, radius, full/part-time, "
+            "permanent/fixed-term, internship?, language, number of jobs wanted (default 8)",
+        }
+    },
+    required=["criteria"],
+)
 def delegate_job_search(criteria):
+    """The tool the MAIN agent sees. Behind it, a whole second agent does the work."""
     with open(os.path.join(tools.SKILLS_DIR, "subagent_job_search.md"), encoding="utf-8") as f:
         instructions = f.read()
-    return run_subagent("job_search", instructions, f"Search criteria from the student:\n{criteria}",
-                        JOB_SEARCH_TOOLS)
+    return run_subagent("job_search", instructions, f"Search criteria from the student:\n{criteria}", JOB_SEARCH_TOOLS)

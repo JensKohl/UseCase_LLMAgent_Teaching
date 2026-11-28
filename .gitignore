@@ -4,3 +4,5 @@ data/resume.md
 data/output/
 data/jobs/
 __pycache__/
+.venv/
+.ruff_cache/
