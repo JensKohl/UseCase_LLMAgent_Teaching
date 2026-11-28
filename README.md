@@ -55,7 +55,70 @@ Without a CV of your own, the agent uses the fictional `data/sample_master_cv.md
 
 ## 3. How an agent is built
 
-### 3.1 The big idea
+### 3.1 Overview of the technical solution
+
+**Diagram 1 – the building blocks.** Top = the student, bottom = the outside world. Solid arrows = calls and data flow,
+dotted arrows = "is read by" / "reports to".
+
+```mermaid
+flowchart TB
+    student(["Student"])
+    ui["<b>1 Interface</b><br/>Terminal chat (agent.py) or web page (ui.py)<br/>the web page also shows the live agent log"]
+    skills["<b>2 Skills and rules</b> (skills/*.md)<br/>guardrails always in the prompt, 9 skills loaded on demand"]
+    core["<b>3 Agent core</b> (agent.py)<br/>run_loop: THINK, DECIDE, ACT, OBSERVE<br/>memory = list of messages, trace() = log, RunStats = cost"]
+    llm["<b>5 The brain</b><br/>llm.py chat() to the LLM provider<br/>Mistral, Gemini, Groq, OpenAI, Ollama (test mode: claude CLI)"]
+    tools["<b>4 Tools</b> (tools.py) - every call is checked by validate_arguments<br/>files with safe_path sandbox, job APIs and web pages (results marked untrusted),<br/>render_resume_html with verify_grounding, ask_user, load_skill, delegate_job_search"]
+    sub["<b>Sub-agent</b> (subagents.py)<br/>a second run_loop with FRESH memory and only 7 tools"]
+    data[("data/<br/>master_cv.md, jobs/, output/, sessions/")]
+    world(["Job portals and web pages"])
+
+    student <--> ui
+    ui --> core
+    skills -.->|"system prompt + load_skill"| core
+    core <-->|"whole conversation + tool list"| llm
+    core <-->|"tool call / result"| tools
+    tools --> sub
+    sub -.->|"summary only"| core
+    tools <--> data
+    tools <--> world
+```
+
+**Diagram 2 – what happens when the student sends ONE message** (the loop in time order):
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor S as Student
+    participant A as agent.py (loop)
+    participant L as LLM provider
+    participant J as Sub-agent (job search)
+    participant T as Tools (tools.py)
+
+    S->>A: "Find controller jobs in München"
+    Note over A: messages = system prompt (rules + skill menu) + chat so far
+    A->>L: whole conversation + list of tools
+    L-->>A: "call delegate_job_search(...)"
+    A->>J: run_tool (inputs validated first)
+    Note over J: NEW loop, fresh memory, only 7 tools
+    loop up to 15 steps
+        J->>L: its own small conversation
+        L-->>J: "call search_jobs_arbeitsagentur(...)"
+        J->>T: run tool
+        T-->>J: result, wrapped as UNTRUSTED text
+    end
+    J-->>A: short summary table only
+    Note over A: the sub-agent's messages are thrown away
+    A->>L: conversation + tool result
+    L-->>A: final answer (no tool requested)
+    A-->>S: answer + cost line (calls, tokens, seconds)
+    A->>A: save conversation to data/sessions/
+```
+
+**How to read it:** the *agent core* is only the loop and its memory. Everything the agent can *do* is a tool; everything it
+*knows how to do* is a skill file; the *rules* are guardrails in the prompt and in code (`safe_path`, `validate_arguments`,
+`mark_untrusted`, `verify_grounding`, `MAX_STEPS`). Besides your computer, the only outside parties are the LLM provider and the job portals.
+
+### 3.2 The big idea
 
 A **chatbot** answers once. An **agent** works toward a goal in a **loop**: it decides what to do,
 uses **tools**, looks at the results, and repeats until it is done.
@@ -77,7 +140,7 @@ Three facts make this work – and they are the heart of every agent:
 2. **The LLM can only write text.** It cannot open files or search the web. It can *ask* us to run a **tool**, and we decide whether to run it.
 3. **A tool is just a Python function** plus a short description the LLM can read.
 
-### 3.2 The files, in the order you should read them
+### 3.3 The files, in the order you should read them
 
 | File | Role | Analogy |
 |---|---|---|
@@ -94,7 +157,7 @@ Three facts make this work – and they are the heart of every agent:
 | [`templates/resume.html`](templates/resume.html) | the design of the resume | the letterhead |
 | [`docs/HOW_AGENTS_WORK.md`](docs/HOW_AGENTS_WORK.md) | longer explanation and glossary | the textbook |
 
-### 3.3 Tools – the agent's hands
+### 3.4 Tools – the agent's hands
 
 In `tools.py` a tool is a normal function with a decorator that describes it to the LLM:
 
@@ -111,7 +174,7 @@ When the LLM answers *"please call `read_file` with `path = master_cv.md`"*, `ag
 function and sends the text back. **The LLM never executes anything itself** – this is the
 safety boundary of every agent. Add your own tool in three steps: write a function, add `@tool(...)`, done.
 
-### 3.4 Skills – manuals the agent reads when needed
+### 3.5 Skills – manuals the agent reads when needed
 
 Putting every instruction into the first message would be long and expensive. So:
 
@@ -137,7 +200,7 @@ The line `description:` is what appears in the menu, so write it so the agent kn
 To add a skill: create `skills/my_skill.md` with these two lines at the top. It is picked up automatically.
 *Exercise:* change the weights in `skills/match_jobs.md` and watch the ranking change.
 
-### 3.5 The sub-agent – a helper with its own memory
+### 3.6 The sub-agent – a helper with its own memory
 
 A **skill** is loaded into the *main* conversation. A **sub-agent** is a **second agent loop** that the
 main agent starts like a tool. It gets a fresh, empty memory, its own instructions and only a few tools,
@@ -166,7 +229,7 @@ def delegate_job_search(criteria):
 Run `uv run agent.py --verbose`, ask *"find controller jobs in München"* and watch the indented sub-agent trace.
 To turn any other skill into a sub-agent: copy `delegate_job_search`, point it to another instruction file, and list its allowed tools.
 
-### 3.6 Guardrails
+### 3.7 Guardrails
 
 Guardrails limit what an agent may do. This project uses **defence in depth**:
 
@@ -191,7 +254,7 @@ the text arrives wrapped in `<<<UNTRUSTED_TEXT>>>` markers with a warning, the g
 **report** the suspicious paragraph, and the grounding check would still catch an invented PhD. None of these layers is perfect alone –
 that is exactly why there are several.
 
-### 3.7 Observability – see what the agent does
+### 3.8 Observability – see what the agent does
 
 `--verbose` (terminal) and the right-hand panel of the web page show every step:
 what is sent to the LLM, its decision, tool calls with their inputs, results (with the time each took), and the sub-agent hand-off.
@@ -224,7 +287,7 @@ Rule of thumb: *sans-serif = people (you), serif = the agent speaking, monospace
 
 ---
 
-### 3.8 Testing an agent – "evals"
+### 3.9 Testing an agent – "evals"
 
 A normal test says "2 + 2 must be 4". An agent answers differently every time and works in many steps, so one fixed
 expected text does not exist. The answer is an **eval** (evaluation): a realistic *task* plus automatic *checks of behaviour*:
@@ -246,7 +309,7 @@ uv run tests/evals.py --selftest      # test the checks themselves, no LLM neede
 The cases cover skill routing, grounded resumes, refusing to invent facts, the prompt-injection demo and the file sandbox.
 *Exercise:* edit `skills/build_resume.md`, run the evals again, compare the pass rates – and add a case of your own in `tests/evals.py`.
 
-### 3.9 Persistence – saved conversations
+### 3.10 Persistence – saved conversations
 
 The message list is the agent's short-term memory and normally disappears when you close the program. After every request the
 conversation is saved as JSON in `data/sessions/` (see `sessions.py`; private, not uploaded to GitHub).
@@ -299,5 +362,5 @@ The code has no third-party dependencies. Optional style checks (not needed to r
 uvx ruff check .      # lint
 uvx ruff format .     # layout
 uv run tests/smoke_test.py          # fast, no LLM needed
-uv run tests/evals.py --selftest    # checks of the evals; the real evals need an LLM, see 3.8
+uv run tests/evals.py --selftest    # checks of the evals; the real evals need an LLM, see 3.9
 ```
