@@ -37,9 +37,10 @@ MAX_STEPS = 25      # SAFETY: stop endless loops (and endless costs)
 TRACE_HOOK = None
 
 
-def trace(kind, text, indent="", verbose=False):
+def trace(kind, text, indent="", verbose=False, full=None):
+    """text = short one-line version; full = complete version (the web page has a Short/Full switch)."""
     if TRACE_HOOK:
-        TRACE_HOOK(kind, text, indent)
+        TRACE_HOOK(kind, text, indent, full if full is not None else text)
     if verbose:
         print(f"{indent}{text}")
 
@@ -71,7 +72,7 @@ def run_loop(messages, tool_names=None, model=None, max_steps=MAX_STEPS, verbose
 
         # (Some models also write a short thought together with the tool request.)
         if reply.get("content"):
-            trace("thought", f"  thought: {reply['content'][:300]}", indent, verbose)
+            trace("thought", f"  thought: {reply['content'][:300]}", indent, verbose, full="  thought: " + reply["content"])
 
         # 3. ACT + 4. OBSERVE: run every requested tool, add each result as a "tool" message
         for call in tool_calls:
@@ -80,10 +81,12 @@ def run_loop(messages, tool_names=None, model=None, max_steps=MAX_STEPS, verbose
                 arguments = json.loads(call["function"].get("arguments") or "{}")
             except json.JSONDecodeError:
                 arguments = {}
-            short = json.dumps(arguments, ensure_ascii=False)
-            trace("call", f"  -> TOOL CALL: {name}({short[:200]})", indent, verbose)
+            args_text = json.dumps(arguments, ensure_ascii=False)
+            trace("call", f"  -> TOOL CALL: {name}({args_text[:200]})", indent, verbose,
+                  full=f"  -> TOOL CALL: {name}" + chr(10) + json.dumps(arguments, ensure_ascii=False, indent=2))
             result = tools.run_tool(name, arguments)
-            trace("result", f"  <- RESULT: {result[:200].replace(chr(10), ' ')}{'...' if len(result) > 200 else ''}", indent, verbose)
+            trace("result", f"  <- RESULT: {result[:200].replace(chr(10), ' ')}{'...' if len(result) > 200 else ''}", indent, verbose,
+                  full="  <- RESULT:" + chr(10) + result)
             messages.append({"role": "tool", "tool_call_id": call.get("id", name), "name": name, "content": result})
 
     return "(Stopped: maximum number of steps reached. Try a smaller task.)"

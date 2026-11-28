@@ -32,6 +32,12 @@
          border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
   .col > h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted);
               margin: 0; padding: 8px 14px; border-bottom: 1px solid var(--line); }
+  .col > h2.bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  h2.bar button { text-transform: none; letter-spacing: 0; font-size: 12px; padding: 2px 10px; }
+  .switch { display: inline-flex; margin-right: 6px; }
+  .switch button { border-radius: 0; margin: 0; }
+  .switch button:first-child { border-radius: 14px 0 0 14px; } .switch button:last-child { border-radius: 0 14px 14px 0; border-left: 0; }
+  .switch button.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
   .scroll { flex: 1; overflow: auto; padding: 12px 14px; min-height: 200px; }
   .actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
   button { font: inherit; cursor: pointer; border: 1px solid var(--line); background: var(--panel); color: var(--text);
@@ -66,11 +72,11 @@
 <body>
 <header>
   <h1>🎓 Career Coach Agent <small>— left: the conversation · right: what happens inside the agent</small></h1>
-  <button onclick="resetChat()">New conversation</button>
 </header>
 <main>
   <section class="col">
-    <h2>Chat</h2>
+    <h2 class="bar">Chat
+      <button onclick="resetChat()" title="Delete all messages, the log and the agent's short-term memory">🗑 Clear messages</button></h2>
     <div class="actions" id="actions"></div>
     <div class="scroll" id="chat"></div>
     <div id="status"></div>
@@ -78,7 +84,13 @@
       <button class="primary" id="send">Send</button></form>
   </section>
   <section class="col">
-    <h2>Agent trace (tool calls, sub-agent)</h2>
+    <h2 class="bar">Agent log
+      <span>
+        <span class="switch" title="Short = one line per event. Full = every step with complete tool inputs and results.">
+          <button id="mShort" onclick="setMode('short')">Short</button><button id="mFull" onclick="setMode('full')">Full</button>
+        </span>
+        <button onclick="clearTrace()">Clear log</button>
+      </span></h2>
     <div class="scroll trace" id="trace"></div>
     <h2>Files created (click to open)</h2>
     <div id="files"></div>
@@ -118,7 +130,8 @@ async function send(text) {
 }
 $("form").onsubmit = e => { e.preventDefault(); send($("input").value); };
 async function resetChat() {
-  await post("/api/reset", {}); since = 0; $("chat").innerHTML = ""; $("trace").innerHTML = "";
+  if (busy) { alert("The agent is still working. Please wait until it has finished, then clear."); return; }
+  await post("/api/reset", {}); since = 0; traceEvents = []; $("chat").innerHTML = ""; drawTrace();
 }
 
 // ---- 3) A tiny Markdown-to-HTML converter (bold, code, lists, tables, headings) ----
@@ -156,11 +169,24 @@ function addMsg(kind, text) {
   else d.innerHTML = md(text);
   $("chat").appendChild(d); $("chat").scrollTop = 1e9;
 }
-function addTrace(e) {
-  const d = document.createElement("div"); d.className = e.kind;
-  d.style.marginLeft = (e.indent * 3) + "px"; d.textContent = e.text;
-  $("trace").appendChild(d); $("trace").scrollTop = 1e9;
+// ---- Log panel with a Short / Full switch ----
+// Short = one line per event (no per-step token lines). Full = everything, with complete tool inputs and results.
+let traceEvents = [], mode = "short";
+try { mode = localStorage.getItem("logMode") || "short"; } catch (e) {}   // remember the choice (optional)
+function setMode(m) { mode = m; try { localStorage.setItem("logMode", m); } catch (e) {} drawTrace(); }
+function clearTrace() { traceEvents = []; drawTrace(); }
+function drawTrace() {
+  $("mShort").classList.toggle("on", mode === "short"); $("mFull").classList.toggle("on", mode === "full");
+  const box = $("trace"); box.innerHTML = "";
+  for (const e of traceEvents) {
+    if (mode === "short" && e.kind === "step") continue;
+    const d = document.createElement("div"); d.className = e.kind;
+    d.style.marginLeft = (e.indent * 3) + "px"; d.textContent = mode === "full" ? e.full : e.text;
+    box.appendChild(d);
+  }
+  box.scrollTop = 1e9;
 }
+function addTrace(e) { traceEvents.push(e); drawTrace(); }
 async function poll() {
   try {
     const s = await (await fetch("/api/state?since=" + since)).json();
@@ -182,7 +208,7 @@ async function loadFiles() {
   if (JSON.stringify(list) === lastFiles) return; lastFiles = JSON.stringify(list);
   $("files").innerHTML = list.map(f => `<a href="/api/file?path=${encodeURIComponent(f)}" target="_blank">${f}</a>`).join("") || "(none yet)";
 }
-setInterval(poll, 700); poll();
+drawTrace(); setInterval(poll, 700); poll();
 </script>
 </body>
 </html>

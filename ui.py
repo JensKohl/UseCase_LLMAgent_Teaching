@@ -50,9 +50,10 @@ class Session:
         self.answer = None
         self.answer_ready = threading.Event()
 
-    def add(self, kind, text, indent=""):
+    def add(self, kind, text, indent="", full=None):
         with self.lock:
-            self.events.append({"i": len(self.events), "kind": kind, "text": text, "indent": len(indent)})
+            self.events.append({"i": len(self.events), "kind": kind, "text": text,
+                                "full": full if full is not None else text, "indent": len(indent)})
 
     # --- called by the agent thread --------------------------------------------------------
     def ask(self, question):
@@ -78,8 +79,8 @@ class Session:
 SESSION = Session()
 
 
-def trace_hook(kind, text, indent):
-    SESSION.add(kind, text.strip(), indent)
+def trace_hook(kind, text, indent, full):
+    SESSION.add(kind, text.strip(), indent, full.strip())
 
 
 # ---------------------------------------------------------------------------
