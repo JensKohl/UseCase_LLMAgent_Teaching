@@ -145,8 +145,9 @@ Three facts make this work – and they are the heart of every agent:
 | File | Role | Analogy |
 |---|---|---|
 | [`agent.py`](agent.py) | **the loop** (`run_loop`) and the terminal chat | the employee's work routine |
-| [`llm.py`](llm.py) | one function, `chat()`, that talks to the LLM | the phone line to the expert |
-| [`tools.py`](tools.py) | the tools + the safety checks | the employee's hands |
+| [`llm.py`](llm.py) | one function, `chat()`, that talks to the LLM provider | the phone line to the expert |
+| [`tools.py`](tools.py) | the tools (files, job search, resume rendering) | the employee's hands |
+| [`guardrails.py`](guardrails.py) | the safety checks in code: input validation, untrusted-text marking, grounding check | the safety officer |
 | [`skills/`](skills) | instructions per task, loaded only when needed | procedure manuals |
 | [`skills/00_GUARDRAILS.md`](skills/00_GUARDRAILS.md) | global rules for the agent | the code of conduct |
 | [`subagents.py`](subagents.py) | a second agent for job search | the research assistant |
@@ -155,7 +156,7 @@ Three facts make this work – and they are the heart of every agent:
 | `data/` | files the agent reads and writes | the filing cabinet (long-term memory) |
 | [`tests/`](tests) | smoke test + **evals** (how to test an agent) | the quality inspector |
 | [`templates/resume.html`](templates/resume.html) | the design of the resume | the letterhead |
-| [`docs/HOW_AGENTS_WORK.md`](docs/HOW_AGENTS_WORK.md) | longer explanation and glossary | the textbook |
+| [`docs/HOW_AGENTS_WORK.md`](docs/HOW_AGENTS_WORK.md) | glossary, multi-agent outlook, production architecture | the appendix |
 
 ### 3.4 Tools – the agent's hands
 
@@ -236,12 +237,12 @@ Guardrails limit what an agent may do. This project uses **defence in depth**:
 | Layer | Example | Where |
 |---|---|---|
 | Prompt rules | "Never invent degrees, employers, tools, publications or numbers" | `skills/00_GUARDRAILS.md` |
-| Code checks | `verify_grounding()` flags employers, skills and numbers in a resume that are not in the master CV | `tools.py` |
+| Code checks | `verify_grounding()` flags employers, skills and numbers in a resume that are not in the master CV | `guardrails.py` |
 | Sandbox | files only inside `data/` (`safe_path`) | `tools.py` |
 | Human in the loop | the agent asks before overwriting your files and whenever information is missing | `write_file`, `ask_user` |
-| Input validation | every tool call is checked (missing or wrong inputs) *before* it runs; the error message lets the LLM correct itself | `validate_arguments` in `tools.py` |
-| Untrusted text | job postings and web pages are wrapped in markers and scanned for attack phrases (**prompt injection**, see below) | `mark_untrusted` in `tools.py` |
-| Limits | maximum 25 steps per request (`MAX_STEPS`) | `agent.py` |
+| Input validation | every tool call is checked (missing or wrong inputs) *before* it runs; the error message lets the LLM correct itself | `validate_arguments` in `guardrails.py` |
+| Untrusted text | job postings and web pages are wrapped in markers and scanned for attack phrases (**prompt injection**, see below) | `mark_untrusted` in `guardrails.py` |
+| Limits | maximum 25 steps per request (`MAX_STEPS`) and a maximum conversation size (`LLM_MAX_CONTEXT_CHARS`, default 200,000 characters): beyond it the agent stops with a clear message | `agent.py` |
 
 A prompt is only a *request* to the model; code is a *guarantee*. That is why important rules exist in both places.
 The agent may never invent facts: everything must come from `data/master_cv.md` (or the sample CV if you have none yet).
@@ -325,7 +326,7 @@ Any "OpenAI-compatible" provider works – you only change three lines in `.env`
 The model must support **tool calling**. Free tiers and model names change often: if you see
 "model not found" or "429 too many requests", check the provider's website.
 
-*Teacher/test mode:* with Claude Code installed and logged in, `LLM_PROVIDER=claude-cli` uses your Claude account without an API key.
+*Teacher/test mode:* with Claude Code installed and logged in, `LLM_PROVIDER=claude-cli` uses your Claude account without an API key (code in `llm_claude_cli.py`; students do not need it).
 
 ---
 
@@ -343,7 +344,7 @@ The model must support **tool calling**. Free tiers and model names change often
 1. **Edit a skill** (e.g. the scoring weights in `match_jobs.md`) and compare the results.
 2. **Change the look** of the resume: colours and fonts at the top of `templates/resume.html`.
 3. **Add a tool** in `tools.py`, e.g. a salary lookup.
-4. **Add a guardrail** check to `verify_grounding` (e.g. flag dates that are not in the master CV).
+4. **Add a guardrail** check to `verify_grounding` in `guardrails.py` (e.g. flag dates that are not in the master CV).
 5. **Build a second sub-agent** (e.g. one that researches a company before an interview).
 6. **Multi-agent outlook:** several loops with different prompts and tools – an *orchestrator* with workers (what we have),
    a *pipeline* (writer → critic → rewriter) or *parallel specialists*. See [`docs/HOW_AGENTS_WORK.md`](docs/HOW_AGENTS_WORK.md).
@@ -358,7 +359,7 @@ costs code that a beginner must read before reaching the idea. What follows says
 
 | Missing here | What real deployments do | Why we do not build it |
 |---|---|---|
-| **Context management** (trimming or summarising old messages) | compact old tool results, summarise earlier turns, search long-term memory | A typical request here uses 2,000 to 12,000 tokens; today's models accept 100,000 or more, so the limit is never reached. The log already shows the context size (message count and characters) and the token cost, so students *see* the effect. Summaries also cost an extra LLM call and can drop facts – risky for an agent that must not invent facts. **Rule of thumb for later:** add compaction when sessions regularly exceed about half the model's window. |
+| **Context management** (trimming or summarising old messages) | compact old tool results, summarise earlier turns, search long-term memory | A typical request here uses 2,000 to 12,000 tokens; today's models accept 100,000 or more, so the limit is never reached. The log already shows the context size (message count and characters) and the token cost, so students *see* the effect; a safety stop (`LLM_MAX_CONTEXT_CHARS`) ends a runaway conversation with a clear message. Summaries also cost an extra LLM call and can drop facts – risky for an agent that must not invent facts. **Rule of thumb for later:** add compaction when sessions regularly exceed about half the model's window. |
 | **Streaming** (words appear while generated) | stream tokens to the user | Needs a different, more complex HTTP code path; it improves comfort, not understanding. |
 | **Parallel tool calls and async code** | run independent tools at the same time | Sequential code is far easier to read and to debug; speed is not our goal. |
 | **Explicit planning** (to-do lists, re-planning) | plan first, track steps, re-plan after failures | Our skills already contain the plan as a numbered list; a planner would hide that in code. |
@@ -366,14 +367,14 @@ costs code that a beginner must read before reaching the idea. What follows says
 | **Long-term memory with search (RAG)** | embed documents, retrieve the relevant ones | Needs an embedding model and a vector store; our files are small enough to read completely. |
 | **MCP (Model Context Protocol)** | plug in external tool servers by standard | Our tools are 20 lines of Python each – plain functions teach more than a protocol. |
 | **Multi-user, login, database, deployment** | accounts, per-user data, queues, rate limits, containers | The web page is single-user and local (`127.0.0.1`) by design; a shared server brings security topics that distract. |
-| **Tracing backend (OpenTelemetry)** | send spans to a dashboard (see `docs/HOW_AGENTS_WORK.md`, section 11) | `trace()` shows the same ideas in 15 lines and needs no installation. |
+| **Tracing backend (OpenTelemetry)** | send spans to a dashboard (see `docs/HOW_AGENTS_WORK.md`, section 3) | `trace()` shows the same ideas in 15 lines and needs no installation. |
 | **Cost budgets and model routing** | stop at a spending limit, use cheap models for easy steps | We show tokens and time per request; the sub-agent can already use a cheaper model (`SUBAGENT_MODEL`). |
 | **LLM-as-judge evals, big eval suites, CI** | hundreds of cases, a second LLM grades answers, runs on every change | Costs money and adds a second source of errors; our evals use exact code checks (see 3.9). |
 
 ### 7.2 Real limitations you should know about
 
-* **Guardrails are layered, not perfect.** The injection scan (`INJECTION_PATTERNS`) knows English phrases only; a German or cleverly
-  worded attack can pass. `verify_grounding` is plain string matching: it checks employers, skills and numbers in bullets, but not
+* **Guardrails are layered, not perfect.** The injection scan (`INJECTION_PATTERNS`) knows typical English and German phrases only; a cleverly
+  worded or differently phrased attack can pass. `verify_grounding` is plain string matching: it checks employers, skills and numbers in bullets, but not
   degrees, dates or language levels. That is why the rule "always read the final resume yourself" stays.
 * **LLMs make mistakes and differ between runs.** Run the evals several times (`--runs 5`) before trusting a change.
 * **Error handling is simple:** a failed LLM call stops the request with a message; there is no automatic fallback to a second provider.

@@ -35,8 +35,14 @@ import sessions
 import subagents
 import tools
 
-# SAFETY: the loop stops after this many steps, so a confused agent cannot run (and cost money) forever.
+# SAFETY 1: the loop stops after this many steps, so a confused agent cannot run (and cost money) forever.
 MAX_STEPS = 25
+
+# SAFETY 2: every step sends the WHOLE conversation again, so long chats get slow and expensive, and every model has a
+# maximum size ("context window"). If the conversation grows beyond this many characters (4 characters are about
+# 1 token, so 200,000 characters are about 50,000 tokens) the agent stops with a clear message instead of letting the
+# provider fail with a confusing error. Change it with LLM_MAX_CONTEXT_CHARS in .env.
+DEFAULT_MAX_CONTEXT_CHARS = 200_000
 
 # OBSERVABILITY: every "inside" event (tool call, result, sub-agent start) goes through trace().
 # The terminal prints it with --verbose; the web page (ui.py) sets TRACE_HOOK to show it in a side panel.
@@ -162,6 +168,15 @@ def run_loop(messages, tool_names=None, model=None, max_steps=MAX_STEPS, verbose
     for step in range(1, max_steps + 1):
         # 1. THINK: ask the LLM what to do next
         characters = sum(len(str(m.get("content") or "")) for m in messages)
+        limit = int(os.environ.get("LLM_MAX_CONTEXT_CHARS", DEFAULT_MAX_CONTEXT_CHARS))
+        if characters > limit:
+            message = (
+                f"(Stopped: this conversation is now {characters} characters long (limit {limit}). "
+                "Start a new conversation (the web page has 'Clear messages'; in the terminal type exit and "
+                "start again with --resume only if needed) or raise LLM_MAX_CONTEXT_CHARS in .env.)"
+            )
+            trace("llm_reply", f"[step {step}] context too long: {characters} > {limit} characters", indent, verbose)
+            return message
         roles = " ".join(m["role"] for m in messages)
         summary = f"{len(messages)} messages ({characters} characters), {len(schemas)} tools offered"
         trace(

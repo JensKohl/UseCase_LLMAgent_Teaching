@@ -3,7 +3,7 @@
 > What is this file? Guardrails are rules that limit what an agent may do.
 > This text is copied into the **system prompt** at the start of every conversation,
 > so the LLM sees it before anything else. (Some rules are ALSO checked by normal Python
-> code in `tools.py` -> `verify_grounding`, because a prompt is a request, not a guarantee.)
+> code in `guardrails.py` -> `verify_grounding`, because a prompt is a request, not a guarantee.)
 
 ## 1. Anti-Hallucination Rule (most important)
 - **Never invent** degrees, universities, employers, job titles, dates, tools, software,
