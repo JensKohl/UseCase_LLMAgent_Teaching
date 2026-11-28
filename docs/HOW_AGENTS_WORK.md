@@ -72,3 +72,45 @@ To add a worker: copy `delegate_job_search`, point it to a new instruction file,
 **Tool/function calling** model asks us to run code · **Agent** LLM + tools + loop · **Skill** instruction file loaded on demand ·
 **Sub-agent** agent started by another agent · **Hallucination** confident but invented content · **Guardrail** rule limiting behaviour ·
 **Context window** maximum text the model can read at once · **Grounding** tying output to a trusted source.
+
+## 11. From this project to a production agent
+
+This project is deliberately small so that you can read all of it. A real product (a coding assistant, a customer-service
+agent) has the same heart – the loop from section 3 – plus a lot of engineering around it.
+
+```
+                     what we have                          what production adds
+   student ──> [ web page / terminal ]            [ login, many users, queues, rate limits ]
+                       │
+                 [ agent loop ]  ───────────────> [ planning, parallel tool calls, streaming, retries ]
+                  │    │    │
+        LLM call ┘    │    └ memory: message list   [ context management, summaries, long-term memory search ]
+                      │      + files + sessions
+                 [ tools ] ─────────────────────> [ MCP servers, permissions, sandboxes, audit log ]
+                      │
+        [ guardrails: prompt + code ] ──────────> [ injection classifiers, policy engines, human approval flows ]
+                      │
+        [ trace in the web log ] ───────────────> [ OpenTelemetry traces, cost and latency dashboards ]
+                      │
+        [ evals: tests/evals.py ] ──────────────> [ big eval suites in CI, LLM-as-judge, online monitoring ]
+```
+
+| Area | In this project | In production | Why it matters |
+|---|---|---|---|
+| **Observability** | `trace()` with a Short/Full log, timings and a token summary | **OpenTelemetry**: each request is a *trace*, each LLM or tool call a *span* with attributes (model, tokens, tool, latency), sent to a dashboard | find slow or expensive steps; answer "why did the agent do that?" days later |
+| **Cost control** | token counter, optional price | budgets per user, caching of repeated prompt parts, cheaper models for easy steps | tokens are the price of attention: cost grows with every step *and* with conversation length |
+| **Context management** | the whole conversation is resent each step | trim old tool results, summarise earlier turns, retrieve only relevant memories | the context window is limited and expensive; very long chats get worse and costlier |
+| **Tool calling** | one tool at a time, inputs validated by `validate_arguments` | parallel calls, schema libraries, automatic retries, standard protocol **MCP** | speed, robustness, plug-and-play tools |
+| **Planning** | implicit, inside the model | explicit to-do lists, re-planning when a step fails | long tasks need structure |
+| **Multi-agent** | one sub-agent (job search) | orchestrators with many workers, reviewers, parallel specialists | split big problems, isolate context |
+| **Security** | prompt rules, file sandbox, untrusted-text markers, grounding check | permission systems, secret handling, injection classifiers, audit logs | agents act on untrusted input (web pages, e-mails, documents) |
+| **Evaluation** | `tests/evals.py`, a handful of cases | hundreds of cases in CI, LLM judges, monitoring real conversations | without evals you cannot tell whether a change helped |
+| **Persistence** | JSON files in `data/sessions/` | databases, resumable background runs | continue tomorrow, survive crashes |
+| **Streaming and async** | wait for the whole answer | words appear while generated; many requests at once | feels faster; serves many users |
+
+**What to take away:** the loop, tools, skills, guardrails, observability and evals are the *concepts*; production adds scale, safety
+and speed around them. If you understand this project, you understand the skeleton of those systems.
+
+**Mapping our log to OpenTelemetry (a good exercise):** one student message = one *trace*. `llm_request` + `llm_reply` = one *span* named
+"llm.chat" with attributes `model`, `tokens`, `duration`. `call` + `result` = one span named "tool.<name>". The sub-agent is a *child span*
+of the `delegate_job_search` span – exactly the indentation you see in the web log.

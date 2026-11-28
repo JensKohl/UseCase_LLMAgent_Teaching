@@ -4,6 +4,7 @@ agent.py  --  THE AGENT LOOP  (start here!)
 
 Run it:      uv run agent.py            (normal)
              uv run agent.py --verbose  (shows what happens "inside": recommended for learning!)
+             uv run agent.py --resume   (continue your last saved conversation)
 
 WHAT MAKES SOMETHING AN "AGENT"?
     A normal chatbot: you ask -> the LLM answers. One step.
@@ -24,10 +25,13 @@ WHAT MAKES SOMETHING AN "AGENT"?
 
 import argparse
 import json
+import os
 import sys
+import time
 from datetime import date
 
 import llm
+import sessions
 import subagents
 import tools
 
@@ -45,7 +49,7 @@ SHORT_LIMIT = 200
 def trace(kind, text, indent="", verbose=False, full=None):
     """Report one event of the agent's work.
 
-    kind    : "llm_request", "llm_reply", "thought", "skill", "call", "result" or "subagent"
+    kind    : "llm_request", "llm_reply", "thought", "skill", "call", "result", "subagent" or "summary"
               (the web page colours and styles each kind differently)
     text    : short one-line version
     full    : complete version (the web page has a Short/Full switch); defaults to `text`
@@ -56,6 +60,43 @@ def trace(kind, text, indent="", verbose=False, full=None):
         TRACE_HOOK(kind, text, indent, full if full is not None else text)
     if verbose:
         print(f"{indent}{text}")
+
+
+# ---------------------------------------------------------------------------
+# OBSERVABILITY: HOW MUCH WORK (AND MONEY) DID ONE REQUEST COST?
+# ---------------------------------------------------------------------------
+# LLM providers charge per TOKEN (a token is roughly 3/4 of a word). So the number of tokens is the
+# "price tag" of an agent run. We count them per request. Some providers do not report tokens;
+# then we ESTIMATE: about 4 characters = 1 token.
+class RunStats:
+    """Counters for ONE request of the student (including everything the sub-agent does)."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.started = time.time()
+        self.llm_calls = 0
+        self.tool_calls = 0
+        self.tokens = 0
+        self.estimated = False  # True if at least one token count was estimated
+
+    def summary(self):
+        """One line, e.g. 'Request done: 4 LLM calls, 5 tool calls, ~5800 tokens, 23.4 s, ~USD 0.0012'."""
+        seconds = time.time() - self.started
+        marker = "~" if self.estimated else ""
+        text = (
+            f"Request done: {self.llm_calls} LLM calls, {self.tool_calls} tool calls, "
+            f"{marker}{self.tokens} tokens, {seconds:.1f} s"
+        )
+        # Optional: set LLM_PRICE_PER_MILLION_TOKENS in .env (USD, from your provider's price list).
+        price = os.environ.get("LLM_PRICE_PER_MILLION_TOKENS")
+        if price:
+            text += f", ~USD {self.tokens * float(price) / 1_000_000:.4f}"
+        return text
+
+
+STATS = RunStats()
 
 
 # ---------------------------------------------------------------------------
@@ -87,10 +128,19 @@ def execute_tool_call(call, messages, indent="", verbose=False):
         full=f"  -> TOOL CALL: {name}\n" + json.dumps(arguments, ensure_ascii=False, indent=2),
     )
 
+    started = time.time()
     result = tools.run_tool(name, arguments)  # <- the ONLY place where a tool really runs
+    seconds = time.time() - started
+    STATS.tool_calls += 1
 
     shortened = result[:SHORT_LIMIT].replace("\n", " ") + ("..." if len(result) > SHORT_LIMIT else "")
-    trace("result", f"  <- RESULT: {shortened}", indent, verbose, full="  <- RESULT:\n" + result)
+    trace(
+        "result",
+        f"  <- RESULT ({seconds:.1f} s): {shortened}",
+        indent,
+        verbose,
+        full=f"  <- RESULT ({seconds:.1f} s, {len(result)} characters):\n" + result,
+    )
 
     # OBSERVE: the result becomes a new message with role "tool", so the LLM sees it in the next round.
     messages.append({"role": "tool", "tool_call_id": call.get("id", name), "name": name, "content": result})
@@ -122,19 +172,33 @@ def run_loop(messages, tool_names=None, model=None, max_steps=MAX_STEPS, verbose
             full=f"[step {step}] asking the LLM with the WHOLE conversation again (it has no memory):\n"
             f"  {summary}\n  message roles in order: {roles}",
         )
+        started = time.time()
         reply = llm.chat(messages, tools=schemas, model=model)
+        seconds = time.time() - started
         usage = reply.pop("_usage", {})
         messages.append(reply)  # the LLM's answer becomes part of the memory
 
+        # Count the tokens of this call: use the provider's number, or estimate (4 characters = 1 token).
+        STATS.llm_calls += 1
+        if usage.get("total_tokens"):
+            tokens, label = usage["total_tokens"], str(usage["total_tokens"])
+        else:
+            tokens = (characters + len(reply.get("content") or "")) // 4
+            STATS.estimated = True
+            label = f"~{tokens}"
+        STATS.tokens += tokens
+
         # 2. DECIDE: no tool requested -> this is the final answer, we are done
         tool_calls = reply.get("tool_calls") or []
-        tokens = usage.get("total_tokens", "?")
         if not tool_calls:
-            trace("llm_reply", f"[step {step}] LLM gave the final answer ({tokens} tokens): loop ends", indent, verbose)
+            text = f"[step {step}] LLM gave the final answer ({label} tokens, {seconds:.1f} s): loop ends"
+            trace("llm_reply", text, indent, verbose)
             return reply.get("content") or ""
 
         names = ", ".join(call["function"]["name"] for call in tool_calls)
-        trace("llm_reply", f"[step {step}] LLM wants to use: {names} ({tokens} tokens)", indent, verbose)
+        trace(
+            "llm_reply", f"[step {step}] LLM wants to use: {names} ({label} tokens, {seconds:.1f} s)", indent, verbose
+        )
 
         # (Some models also write a short thought together with the tool request.)
         thought = reply.get("content")
@@ -146,6 +210,19 @@ def run_loop(messages, tool_names=None, model=None, max_steps=MAX_STEPS, verbose
             execute_tool_call(call, messages, indent, verbose)
 
     return "(Stopped: maximum number of steps reached. Try a smaller task.)"
+
+
+def run_request(messages, verbose=False, session_name=None):
+    """Handle ONE message of the student: run the loop, report the cost, save the conversation.
+
+    Used by the terminal chat below and by the web page (ui.py), so both behave the same.
+    """
+    STATS.reset()
+    answer = run_loop(messages, verbose=verbose)
+    trace("summary", STATS.summary(), "", verbose)
+    if session_name:
+        sessions.save_session(messages, session_name)  # persistence: the chat survives closing the program
+    return answer
 
 
 # ---------------------------------------------------------------------------
@@ -177,6 +254,7 @@ Start the very first conversation by briefly greeting the student and asking wha
 def main():
     parser = argparse.ArgumentParser(description="Career Coach agent (teaching project)")
     parser.add_argument("--verbose", "-v", action="store_true", help="show tool calls, tokens and sub-agent steps")
+    parser.add_argument("--resume", action="store_true", help="continue the most recent saved conversation")
     args = parser.parse_args()
 
     # Windows terminals often use an old encoding; this makes umlauts (ä ö ü ß) display correctly.
@@ -189,13 +267,24 @@ def main():
 
     # The conversation memory. It starts with ONLY the system prompt.
     messages = [{"role": "system", "content": build_system_prompt()}]
+    session_name = sessions.new_session_name()
+    first_input = "Hello"  # first turn: the agent greets us
     print("Career Coach agent  (type 'exit' to quit)\n")
 
-    user_input = "Hello"  # first turn: the agent greets us
+    last = sessions.latest_session() if args.resume else None
+    if last:
+        # Resuming: load the old messages, but with a FRESH system prompt (today's date, current skills).
+        messages = [messages[0]] + sessions.load_session(last)[1:]
+        session_name = last
+        first_input = None
+        print(f"Resumed {last} ({len(messages) - 1} messages).\n")
+
+    user_input = first_input
     while True:  # OUTER loop = the chat with the student
-        messages.append({"role": "user", "content": user_input})
-        answer = run_loop(messages, verbose=args.verbose)  # INNER loop = the agent's own work
-        print(f"\nCoach: {answer}\n")
+        if user_input:
+            messages.append({"role": "user", "content": user_input})
+            answer = run_request(messages, verbose=args.verbose, session_name=session_name)  # INNER loop inside
+            print(f"\nCoach: {answer}\n")
         user_input = input("You: ").strip()
         if user_input.lower() in ("exit", "quit", "q"):
             break

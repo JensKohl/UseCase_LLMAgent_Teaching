@@ -23,11 +23,13 @@ import mimetypes
 import os
 import sys
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import agent
 import llm
+import sessions
 import subagents
 import tools
 
@@ -49,6 +51,7 @@ class Session:
     def reset(self):
         """Start from zero: only the system prompt is in the agent's memory again."""
         self.messages = [{"role": "system", "content": agent.build_system_prompt()}]
+        self.session_name = sessions.new_session_name()  # the file this conversation is saved to
         self.events = []  # everything the page should display, in order
         self.busy = False
         self.question = None  # a question the agent asked the student (ask_user tool)
@@ -65,8 +68,25 @@ class Session:
                     "text": text,
                     "full": full if full is not None else text,
                     "indent": len(indent),
+                    "time": time.strftime("%H:%M:%S"),  # shown in the Full log
                 }
             )
+
+    def resume_last(self):
+        """Load the most recent saved conversation and show its chat messages again."""
+        name = sessions.latest_session()
+        if not name:
+            return False
+        self.reset()
+        self.session_name = name
+        self.messages = [self.messages[0]] + sessions.load_session(name)[1:]  # fresh system prompt + old chat
+        for message in self.messages[1:]:
+            if message["role"] == "user":
+                self.add("user", message["content"])
+            elif message["role"] == "assistant" and message.get("content") and not message.get("tool_calls"):
+                self.add("assistant", message["content"])
+        self.add("summary", f"Resumed saved conversation {name}")
+        return True
 
     # --- called by the agent thread --------------------------------------------------------
     def ask(self, question):
@@ -82,7 +102,7 @@ class Session:
         """Run one agent turn (runs in a background thread so the web page stays responsive)."""
         try:
             self.messages.append({"role": "user", "content": text})
-            reply = agent.run_loop(self.messages, verbose=False)
+            reply = agent.run_request(self.messages, session_name=self.session_name)
             self.add("assistant", reply)
         except BaseException as e:  # SystemExit from llm.py also lands here: show it, don't die
             self.add("error", f"{type(e).__name__}: {e}")
@@ -150,7 +170,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send("not found", "text/plain", 404)
 
     def do_POST(self):
-        """Routes: /api/send (new student message), /api/answer (answer to the agent's question), /api/reset."""
+        """Routes: /api/send (student message), /api/answer (answer to a question), /api/reset, /api/resume."""
         length = int(self.headers.get("Content-Length", 0))
         body = json.loads(self.rfile.read(length) or b"{}")
         path = urllib.parse.urlparse(self.path).path
@@ -165,6 +185,8 @@ class Handler(BaseHTTPRequestHandler):
             SESSION.answer = body["text"]
             SESSION.answer_ready.set()
             self._json({"ok": True})
+        elif path == "/api/resume" and not SESSION.busy:
+            self._json({"ok": SESSION.resume_last()})
         elif path == "/api/reset" and not SESSION.busy:
             SESSION.reset()
             self._json({"ok": True})

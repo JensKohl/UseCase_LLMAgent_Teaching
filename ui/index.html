@@ -78,6 +78,7 @@
   .trace .call { color: var(--call); }
   .trace .result { color: var(--result); opacity: .85; }
   .trace .subagent { font: bold 12.5px/1.45 system-ui, sans-serif; color: var(--sub); border-top: 1px dashed var(--sub); padding-top: 3px; }
+  .trace .summary { font: bold 12px/1.4 system-ui, sans-serif; color: #ffd98a; border-top: 1px solid #5c4a1c; margin-top: 6px; padding-top: 3px; }
   .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 6px 14px; border-bottom: 1px solid var(--line);
             font-size: 12px; color: var(--muted); }
   .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; }
@@ -93,7 +94,10 @@
 <main>
   <section class="col">
     <h2 class="bar">Chat
-      <button onclick="resetChat()" title="Delete all messages, the log and the agent's short-term memory">🗑 Clear messages</button></h2>
+      <span>
+        <button onclick="resumeChat()" title="Load the most recent saved conversation (data/sessions/)">⟲ Resume last</button>
+        <button onclick="resetChat()" title="Delete all messages, the log and the agent's short-term memory">🗑 Clear messages</button>
+      </span></h2>
     <div class="actions" id="actions"></div>
     <div class="scroll" id="chat"></div>
     <div id="status"></div>
@@ -117,6 +121,7 @@
       <span><i style="background:#ffcf6e"></i>Tool call</span>
       <span><i style="background:#8fd0a0"></i>Tool result</span>
       <span><i style="background:#f29ac0"></i>Sub-agent</span>
+      <span><i style="background:#ffd98a"></i>Cost summary</span>
     </div>
     <div class="scroll trace" id="trace"></div>
     <h2>Files created (click to open)</h2>
@@ -159,6 +164,12 @@ $("form").onsubmit = e => { e.preventDefault(); send($("input").value); };
 async function resetChat() {
   if (busy) { alert("The agent is still working. Please wait until it has finished, then clear."); return; }
   await post("/api/reset", {}); since = 0; traceEvents = []; $("chat").innerHTML = ""; drawTrace();
+}
+async function resumeChat() {
+  if (busy) { alert("The agent is still working. Please wait until it has finished."); return; }
+  const answer = await (await post("/api/resume", {})).json();
+  if (!answer.ok) { alert("There is no saved conversation yet."); return; }
+  since = 0; traceEvents = []; $("chat").innerHTML = ""; drawTrace();   // the page now re-reads all events
 }
 
 // ---- 3) A tiny Markdown-to-HTML converter (bold, code, lists, tables, headings) ----
@@ -215,7 +226,8 @@ function drawTrace() {
     d.style.marginLeft = (e.indent * 3) + "px";
     let text = mode === "full" ? e.full : e.text;
     if (mode === "short" && text.length > 220 && LABEL[e.kind]) text = text.slice(0, 220) + " …";  // chat lines: short
-    d.textContent = (LABEL[e.kind] || "") + text.replaceAll("**", "");  // drop Markdown bold markers
+    const stamp = mode === "full" && e.time ? "[" + e.time + "] " : "";   // timestamps only in Full mode
+    d.textContent = stamp + (LABEL[e.kind] || "") + text.replaceAll("**", "");  // drop Markdown bold markers
     box.appendChild(d);
   }
   box.scrollTop = 1e9;

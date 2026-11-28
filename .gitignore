@@ -6,3 +6,4 @@ data/jobs/
 __pycache__/
 .venv/
 .ruff_cache/
+data/sessions/
