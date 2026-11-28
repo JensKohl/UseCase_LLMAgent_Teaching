@@ -49,3 +49,18 @@ def load_session(name):
     """Read a saved conversation back into a list of messages."""
     with open(os.path.join(SESSIONS_DIR, name), encoding="utf-8") as f:
         return json.load(f)
+
+
+# ---------------------------------------------------------------------------
+# THE TRACE FILE  (everything the agent did, one JSON object per line)
+# ---------------------------------------------------------------------------
+# The log on the screen disappears. Real systems keep every trace in a file (or send it to a monitoring tool such as
+# OpenTelemetry), so you can ask "why did the agent do that?" days later. The format is "JSON lines" (.jsonl):
+# one event per line, each line is a complete JSON object: read it with any tool, or with a few lines of Python.
+TRACES_DIR = os.path.join(tools.DATA_DIR, "traces")
+
+
+def trace_path(session_name):
+    """data/traces/<same name as the session>.jsonl"""
+    os.makedirs(TRACES_DIR, exist_ok=True)
+    return os.path.join(TRACES_DIR, session_name.removesuffix(".json") + ".jsonl")

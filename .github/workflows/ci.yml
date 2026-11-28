@@ -1,0 +1,41 @@
+# ci.yml  --  "CONTINUOUS INTEGRATION": GitHub checks the project automatically after every push.
+#
+# Why? Real teams never rely on "it worked on my laptop". Every change is tested by a clean machine, so a broken
+# change is noticed within minutes - and you see a green check mark (or a red cross) next to each commit on GitHub.
+#
+# What runs here (all free, no API key needed):
+#   1. ruff check / ruff format  = code style and likely bugs
+#   2. the smoke test            = tools, guardrails, the whole agent loop against a FAKE LLM server
+#   3. the self-test of the evals = are the checks of the evals themselves correct?
+# What does NOT run here: the real evals (tests/evals.py). They call a real LLM, cost money and give a pass RATE
+# instead of a yes/no. Run them yourself before and after you change a skill, the prompt or the model.
+
+name: checks
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Install uv (it also provides Python)
+        uses: astral-sh/setup-uv@v6
+
+      - name: Code style (ruff check)
+        run: uvx ruff check .
+
+      - name: Code layout (ruff format)
+        run: uvx ruff format --check .
+
+      - name: Smoke test (no network, no API key)
+        env:
+          SKIP_NETWORK: "1"
+        run: uv run tests/smoke_test.py
+
+      - name: Self-test of the evals (no LLM)
+        run: uv run tests/evals.py --selftest

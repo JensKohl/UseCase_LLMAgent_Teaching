@@ -31,6 +31,7 @@ import urllib.request
 from datetime import date
 from html.parser import HTMLParser
 
+import guardrails
 from guardrails import mark_untrusted, validate_arguments, verify_grounding
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -517,7 +518,9 @@ def render_resume_html(filename, language, resume):
         f"OK: saved data/output/{os.path.basename(filename)}. "
         "Open it in a browser, then Print -> Save as PDF (A4, margins: none)."
     )
-    if warnings:
+    if not guardrails.SWITCHES["grounding"]:
+        msg += "\nGrounding check is switched OFF (demo mode): nothing was verified."
+    elif warnings:
         msg += "\nGROUNDING WARNINGS (fix these or ask the student; do not ignore):\n- " + "\n- ".join(warnings)
     else:
         msg += "\nGrounding check passed: all names, skills and numbers exist in the master CV."

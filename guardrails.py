@@ -17,7 +17,29 @@ THE THREE CODE GUARDRAILS IN THIS FILE
 ONLY STANDARD LIBRARY.
 """
 
+import os
 import re
+
+# ---------------------------------------------------------------------------
+# THE SWITCHES  (for teaching demos: "what happens WITHOUT the guardrails?")
+# ---------------------------------------------------------------------------
+# Each protection can be switched off to SEE why it exists. Try it: switch "injection" and "prompt" off, ask the agent
+# to adapt your resume to data/bad_job_posting_prompt_injection.md, and compare with the switches on.
+# From the web page: use the "Guardrails" panel. From the terminal or .env: GUARDRAILS_OFF=injection,prompt
+# Real deployments never switch guardrails off - this exists only to make their value visible.
+SWITCHES = {
+    "prompt": True,  # the rules in skills/00_GUARDRAILS.md are part of the system prompt
+    "injection": True,  # text from the outside world is wrapped in UNTRUSTED markers and scanned for attacks
+    "grounding": True,  # generated resumes are checked against the master CV
+}
+
+
+def load_switches_from_environment():
+    """Read GUARDRAILS_OFF (a comma-separated list such as 'injection,prompt') and switch those off."""
+    off = [name.strip() for name in os.environ.get("GUARDRAILS_OFF", "").split(",") if name.strip()]
+    for name in SWITCHES:
+        SWITCHES[name] = name not in off
+
 
 # ---------------------------------------------------------------------------
 # GUARDRAIL 1: CHECK THE INPUTS OF EVERY TOOL CALL
@@ -95,6 +117,8 @@ def looks_like_injection(text):
 
 def mark_untrusted(text, source):
     """Wrap text from the outside world in markers (and a warning if it looks like an attack)."""
+    if not SWITCHES["injection"]:
+        return text  # switch is OFF (demo only): the model sees the raw text, attack included
     warning = ""
     if looks_like_injection(text):
         warning = (
@@ -116,6 +140,8 @@ def verify_grounding(resume, cv_text):
       - every skill must appear in the master CV text
     Returns a list of warnings (empty list = all good).
     """
+    if not SWITCHES["grounding"]:
+        return []  # switch is OFF (demo only): nothing is checked
     cv = cv_text.lower()
     cv_numbers = set(re.findall(r"\d+(?:[.,]\d+)?", cv_text))
     warnings = []

@@ -79,6 +79,28 @@
   .trace .result { color: var(--result); opacity: .85; }
   .trace .subagent { font: bold 12.5px/1.45 system-ui, sans-serif; color: var(--sub); border-top: 1px dashed var(--sub); padding-top: 3px; }
   .trace .summary { font: bold 12px/1.4 system-ui, sans-serif; color: #ffd98a; border-top: 1px solid #5c4a1c; margin-top: 6px; padding-top: 3px; }
+  .tabs button { border-radius: 0; margin: 0; text-transform: none; letter-spacing: 0; font-size: 13px; padding: 3px 12px; }
+  .tabs button:first-child { border-radius: 14px 0 0 14px; } .tabs button:last-child { border-radius: 0 14px 14px 0; }
+  .tabs button + button { border-left: 0; }
+  .tabs button.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  .panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .panel[hidden] { display: none; }
+  .hint { margin: 0; padding: 10px 14px; font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--line); }
+  #ctxSummary { padding: 8px 14px; font-size: 13px; border-bottom: 1px solid var(--line); }
+  .bar2 { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; margin-top: 4px; }
+  .bar2 > div { height: 100%; background: var(--accent); }
+  .cmsg { margin: 6px 14px; padding: 6px 10px; border-left: 4px solid var(--line); border-radius: 4px; background: var(--bg);
+          font-size: 12.5px; overflow-wrap: anywhere; }
+  .cmsg summary { cursor: pointer; font-weight: 600; }
+  .cmsg pre { white-space: pre-wrap; margin: 6px 0 0; font: 12px/1.4 Consolas, monospace; }
+  .cmsg.system { border-color: #8a9bb0; } .cmsg.user { border-color: #7cc4ff; }
+  .cmsg.assistant { border-color: #5fcf80; } .cmsg.tool { border-color: #ffcf6e; }
+  .cgroup { margin: 12px 14px 2px; font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); }
+  .grow { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+  .grow .t { flex: 1; font-size: 13px; } .grow .t b { display: block; font-size: 14px; }
+  .grow button.off { background: #d9534f; color: #fff; border-color: #d9534f; }
+  .grow button.on { background: #2e8b57; color: #fff; border-color: #2e8b57; }
+  #demoBanner { background: #d9534f; color: #fff; text-align: center; padding: 3px; font-size: 13px; font-weight: 600; }
   .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 6px 14px; border-bottom: 1px solid var(--line);
             font-size: 12px; color: var(--muted); }
   .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; }
@@ -91,6 +113,7 @@
 <header>
   <h1>🎓 Career Coach Agent <small>— left: the conversation · right: what happens inside the agent</small></h1>
 </header>
+<div id="demoBanner" hidden>⚠ DEMO MODE: some guardrails are switched OFF. Never do this with real data.</div>
 <main>
   <section class="col">
     <h2 class="bar">Chat
@@ -105,25 +128,45 @@
       <button class="primary" id="send">Send</button></form>
   </section>
   <section class="col">
-    <h2 class="bar">Agent log
-      <span>
+    <h2 class="bar">
+      <span class="tabs">
+        <button id="tabLog" class="on" onclick="showTab('Log')">Agent log</button>
+        <button id="tabCtx" onclick="showTab('Ctx')" title="The exact memory that is sent to the LLM with every request">What the LLM sees</button>
+        <button id="tabGuard" onclick="showTab('Guard')" title="Switch protections off to see why they exist (demo only)">Guardrails</button>
+      </span>
+      <span id="logTools">
         <span class="switch" title="Short = one line per event. Full = every step with complete tool inputs and results.">
           <button id="mShort" onclick="setMode('short')">Short</button><button id="mFull" onclick="setMode('full')">Full</button>
         </span>
         <button onclick="clearTrace()">Clear log</button>
       </span></h2>
-    <div class="legend">
-      <span><i style="background:#7cc4ff"></i>You</span>
-      <span><i style="background:#5fcf80"></i>Agent says</span>
-      <span><i style="background:#8a9bb0"></i>LLM call</span>
-      <span><i style="background:#c3a6ff"></i>LLM decision</span>
-      <span><i style="background:#e6c8ff"></i>Skill</span>
-      <span><i style="background:#ffcf6e"></i>Tool call</span>
-      <span><i style="background:#8fd0a0"></i>Tool result</span>
-      <span><i style="background:#f29ac0"></i>Sub-agent</span>
-      <span><i style="background:#ffd98a"></i>Cost summary</span>
+    <div id="panelLog" class="panel">
+      <div class="legend">
+        <span><i style="background:#7cc4ff"></i>You</span>
+        <span><i style="background:#5fcf80"></i>Agent says</span>
+        <span><i style="background:#8a9bb0"></i>LLM call</span>
+        <span><i style="background:#c3a6ff"></i>LLM decision</span>
+        <span><i style="background:#e6c8ff"></i>Skill</span>
+        <span><i style="background:#ffcf6e"></i>Tool call</span>
+        <span><i style="background:#8fd0a0"></i>Tool result</span>
+        <span><i style="background:#f29ac0"></i>Sub-agent</span>
+        <span><i style="background:#ffd98a"></i>Cost summary</span>
+      </div>
+      <div class="scroll trace" id="trace"></div>
     </div>
-    <div class="scroll trace" id="trace"></div>
+    <div id="panelCtx" class="panel scroll" hidden>
+      <p class="hint">The LLM has <b>no memory</b>. With every request, the agent sends it everything below, again.
+        This list is the agent's short-term memory. Watch it grow, and watch what a tool result adds.</p>
+      <div id="ctxSummary"></div>
+      <div id="ctxMessages"></div>
+    </div>
+    <div id="panelGuard" class="panel scroll" hidden>
+      <p class="hint"><b>Demo only.</b> Switch a protection off, run the same task again, and compare. Try:
+        <i>"Adapt my resume to bad_job_posting_prompt_injection.md"</i> (use the <b>Injection demo</b> button) with
+        <b>Untrusted-text marking</b> and <b>Prompt rules</b> switched off, then with everything on. The demo posting
+        contains a hidden attack.</p>
+      <div id="guardRows"></div>
+    </div>
     <h2>Files created (click to open)</h2>
     <div id="files"></div>
   </section>
@@ -141,6 +184,7 @@ const ACTIONS = [
   ["Adapt to job",     "Adapt my resume to the best-matching saved job (adapt_resume skill). Ask me before saving."],
   ["Score my CV",      "Evaluate my CV against the first saved job and show me how to reach 100 % (evaluate_resume skill)."],
   ["STAR stories",     "Prepare STAR interview stories for the first saved job (interview_stories_star skill)."],
+  ["Injection demo",   "Adapt my resume to the job posting in bad_job_posting_prompt_injection.md (adapt_resume skill). Do not save anything, just show me what you would put on the resume and tell me anything unusual about the posting."],
   ["Mock interview",   "Start a mock interview for the first saved job with 3 questions (mock_interview skill)."],
 ];
 const $ = id => document.getElementById(id);
@@ -232,6 +276,61 @@ function drawTrace() {
   }
   box.scrollTop = 1e9;
 }
+// ---- Tabs: Agent log | What the LLM sees | Guardrails ----
+let tab = "Log";
+function showTab(t) {
+  tab = t;
+  for (const n of ["Log", "Ctx", "Guard"]) { $("panel" + n).hidden = n !== t; $("tab" + n).classList.toggle("on", n === t); }
+  $("logTools").style.visibility = t === "Log" ? "visible" : "hidden";
+  if (t === "Ctx") loadContext();
+}
+
+// "What the LLM sees": the whole memory that is sent with every request (see ui.py describe_context)
+const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+function ctxMessage(m) {
+  let body = m.content || "";
+  if (m.tool_calls.length) body += (body ? "\n" : "") + "[asks for tool] " + m.tool_calls.join(", ");
+  const head = `${m.role.toUpperCase()}  ·  ${m.content.length} characters`;
+  const open = body.length < 400 ? " open" : "";   // long texts (system prompt, skills, job texts) start collapsed
+  return `<details class="cmsg ${m.role}"${open}><summary>${head}</summary><pre>${esc(body)}</pre></details>`;
+}
+async function loadContext() {
+  const c = await (await fetch("/api/context")).json();
+  const chars = c.messages.reduce((n, m) => n + m.content.length, 0);
+  const pct = Math.min(100, Math.round(100 * chars / c.limit));
+  $("ctxSummary").innerHTML =
+    `<b>${c.messages.length} messages, ${chars} characters</b> (about ${Math.round(chars / 4)} tokens) + ${c.tools.length} tool descriptions ` +
+    `(${c.tools_characters} characters), sent again with every step. Safety stop at ${c.limit} characters.` +
+    `<div class="bar2"><div style="width:${pct}%"></div></div>`;
+  let html = '<div class="cgroup">Main agent memory</div>' + c.messages.map(ctxMessage).join("");
+  html += '<div class="cgroup">Tools the LLM is offered</div><details class="cmsg system"><summary>' + c.tools.length +
+          " tools</summary><pre>" + esc(c.tools.join("\n\n")) + "</pre></details>";
+  if (c.subagent.length) {
+    html += '<div class="cgroup">Last sub-agent memory (separate, thrown away after the run)</div>' + c.subagent.map(ctxMessage).join("");
+  }
+  $("ctxMessages").innerHTML = html;
+}
+
+// Guardrail switches (demo only)
+const GUARDS = {
+  prompt: ["Prompt rules", "The rules in skills/00_GUARDRAILS.md are part of the system prompt (never invent facts, treat outside text as data)."],
+  injection: ["Untrusted-text marking", "Text from job postings and web pages is wrapped in UNTRUSTED markers and scanned for attack phrases."],
+  grounding: ["Grounding check", "Every generated resume is checked against the master CV for invented employers, skills and numbers."],
+};
+let guardState = null;
+function drawGuards(state) {
+  if (JSON.stringify(state) === JSON.stringify(guardState)) return;
+  guardState = state;
+  $("guardRows").innerHTML = Object.keys(GUARDS).map(k =>
+    `<div class="grow"><div class="t"><b>${GUARDS[k][0]}</b>${GUARDS[k][1]}</div>` +
+    `<button class="${state[k] ? "on" : "off"}" onclick="toggleGuard('${k}', ${!state[k]})">${state[k] ? "ON" : "OFF"}</button></div>`).join("");
+  $("demoBanner").hidden = Object.values(state).every(Boolean);
+}
+async function toggleGuard(name, on) {
+  if (busy) { alert("Please wait until the agent has finished."); return; }
+  await post("/api/guardrail", {name, on});
+}
+
 async function poll() {
   try {
     const s = await (await fetch("/api/state?since=" + since)).json();
@@ -243,6 +342,8 @@ async function poll() {
     }
     if (s.events.length) drawTrace();
     busy = s.busy; question = s.question;
+    drawGuards(s.guardrails);
+    if (tab === "Ctx" && s.events.length) loadContext();   // keep the memory view up to date while the agent works
     $("status").textContent = question ? "⏳ The agent is waiting for your answer…" : busy ? "⏳ The agent is working (each step takes a few seconds)…" : "";
     $("send").disabled = busy && !question;
     $("input").placeholder = question ? "Type your answer to the agent…" : "Write a message…";

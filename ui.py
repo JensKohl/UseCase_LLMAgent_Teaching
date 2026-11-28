@@ -29,6 +29,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import agent
+import guardrails
 import llm
 import sessions
 import subagents
@@ -114,6 +115,26 @@ class Session:
 SESSION = Session()
 
 
+def describe_context():
+    """Everything the LLM receives with the NEXT request, for the "What the LLM sees" tab."""
+
+    def simplify(messages):
+        shown = []
+        for m in messages:
+            calls = [c["function"]["name"] + c["function"]["arguments"] for c in m.get("tool_calls") or []]
+            shown.append({"role": m["role"], "content": str(m.get("content") or ""), "tool_calls": calls})
+        return shown
+
+    schemas = tools.get_schemas()
+    return {
+        "messages": simplify(SESSION.messages),
+        "subagent": simplify(subagents.LAST_MESSAGES),
+        "tools": [f"{t['name']}: {t['description']}" for t in schemas],
+        "tools_characters": len(json.dumps(schemas)),
+        "limit": int(os.environ.get("LLM_MAX_CONTEXT_CHARS", agent.DEFAULT_MAX_CONTEXT_CHARS)),
+    }
+
+
 def trace_hook(kind, text, indent, full):
     """Connected to agent.TRACE_HOOK: forwards every inside-the-agent event to the page."""
     SESSION.add(kind, text.strip(), indent, full.strip())
@@ -151,7 +172,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(f.read(), "text/html; charset=utf-8")
         elif url.path == "/api/state":
             since = int(query.get("since", ["0"])[0])
-            self._json({"events": SESSION.events[since:], "busy": SESSION.busy, "question": SESSION.question})
+            self._json(
+                {
+                    "events": SESSION.events[since:],
+                    "busy": SESSION.busy,
+                    "question": SESSION.question,
+                    "guardrails": guardrails.SWITCHES,
+                }
+            )
+        elif url.path == "/api/context":  # "What the LLM sees": the memory that is sent with every request
+            self._json(describe_context())
         elif url.path == "/api/files":
             found = []
             for folder, _, names in os.walk(tools.DATA_DIR):
@@ -186,6 +216,13 @@ class Handler(BaseHTTPRequestHandler):
             SESSION.answer = body["text"]
             SESSION.answer_ready.set()
             self._json({"ok": True})
+        elif path == "/api/guardrail" and body.get("name") in guardrails.SWITCHES and not SESSION.busy:
+            guardrails.SWITCHES[body["name"]] = bool(body.get("on"))
+            if body["name"] == "prompt":  # the prompt rules live in the system message: rebuild it
+                SESSION.messages[0] = {"role": "system", "content": agent.build_system_prompt()}
+            state = "ON" if body.get("on") else "OFF (demo only!)"
+            SESSION.add("summary", f"Guardrail '{body['name']}' switched {state}")
+            self._json({"ok": True, "guardrails": guardrails.SWITCHES})
         elif path == "/api/resume" and not SESSION.busy:
             self._json({"ok": SESSION.resume_last()})
         elif path == "/api/reset" and not SESSION.busy:
@@ -210,6 +247,7 @@ def main():
     agent.TRACE_HOOK = trace_hook
     tools.ASK_HANDLER = SESSION.ask
     subagents.RUN_LOOP = agent.run_loop
+    guardrails.load_switches_from_environment()  # GUARDRAILS_OFF=... in .env (demos only)
     SESSION.reset()
 
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)  # 127.0.0.1 = only this computer

@@ -27,6 +27,7 @@ import tools
 # These two are set by agent.py at start-up (so we reuse the SAME loop code, no copy).
 RUN_LOOP = None
 VERBOSE = False
+LAST_MESSAGES = []  # the memory of the most recent sub-agent run (for the "What the LLM sees" view)
 
 # Least privilege: the sub-agent may ONLY use these tools (it cannot ask the student or touch the CV).
 JOB_SEARCH_TOOLS = [
@@ -61,6 +62,9 @@ def run_subagent(name, instructions, task, tool_names, max_steps=15):
     summary = RUN_LOOP(
         messages, tool_names=tool_names, model=model, max_steps=max_steps, verbose=VERBOSE, indent="      "
     )
+    # Kept only so the web page can SHOW the sub-agent's private memory; the agent never reads it again.
+    global LAST_MESSAGES
+    LAST_MESSAGES = messages
     _say(
         "subagent",
         f"===== SUB-AGENT '{name}' DONE: its {len(messages)} messages are thrown away, "
