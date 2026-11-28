@@ -46,8 +46,8 @@
   button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); border-radius: 8px; padding: 6px 18px; }
   button:disabled { opacity: .5; cursor: wait; }
   .msg { margin: 0 0 10px; padding: 8px 12px; border-radius: 10px; max-width: 95%; overflow-wrap: anywhere; }
-  .msg.user { background: var(--user); margin-left: auto; white-space: pre-wrap; }
-  .msg.assistant { border: 1px solid var(--line); }
+  .msg.user { background: var(--user); margin-left: auto; white-space: pre-wrap; border-right: 4px solid #7cc4ff; }
+  .msg.assistant { border: 1px solid var(--line); border-left: 4px solid #5fcf80; }
   .msg.ask { border: 2px solid var(--accent); }
   .msg.ask b.tag, .msg.error b.tag { display: block; font-size: 12px; color: var(--accent); }
   .msg.error { border: 2px solid #d9534f; }
@@ -59,11 +59,28 @@
   input[type=text] { flex: 1; font: inherit; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line);
                      background: var(--bg); color: var(--text); }
   #status { padding: 0 14px 6px; color: var(--muted); font-size: 13px; min-height: 22px; }
-  .trace { background: var(--trace-bg); color: var(--trace-text); font: 12.5px/1.45 Consolas, monospace; }
-  .trace div { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 3px; }
-  .trace .call { color: var(--call); } .trace .result { color: var(--result); }
-  .trace .subagent { color: var(--sub); font-weight: bold; } .trace .step { color: #6f8799; }
-  .trace .ask { color: var(--ask); }
+  /* The log: every KIND of event has its own font and colour, so you can tell WHO is acting.
+       YOU = blue sans-serif | AGENT SAYS = green serif | LLM (the brain) = purple small italic
+       SKILL = bold purple | TOOL CALL = amber monospace | TOOL RESULT = green monospace | SUB-AGENT = pink */
+  .trace { background: var(--trace-bg); color: var(--trace-text); font: 12.5px/1.45 Consolas, "Courier New", monospace; }
+  .trace div { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 4px; }
+  .trace .user { font: 600 13.5px/1.45 system-ui, "Segoe UI", sans-serif; color: #7cc4ff;
+                 border-left: 3px solid #7cc4ff; padding-left: 8px; margin: 8px 0; }
+  .trace .assistant { font: 14px/1.5 Georgia, "Times New Roman", serif; color: #b8f0c4;
+                      border-left: 3px solid #5fcf80; padding-left: 8px; margin: 8px 0; }
+  .trace .ask { font: 600 13.5px/1.45 system-ui, "Segoe UI", sans-serif; color: #ffb086;
+                border-left: 3px solid #ffb086; padding-left: 8px; margin: 8px 0; }
+  .trace .error { font: 600 13px/1.45 system-ui, sans-serif; color: #ff7b7b; border-left: 3px solid #ff7b7b; padding-left: 8px; }
+  .trace .llm_request { font: italic 12px/1.4 system-ui, "Segoe UI", sans-serif; color: #8a9bb0; }
+  .trace .llm_reply { font: italic 12px/1.4 system-ui, "Segoe UI", sans-serif; color: #c3a6ff; }
+  .trace .thought { font: italic 13px/1.45 Georgia, serif; color: #aab7c4; }
+  .trace .skill { font-weight: bold; color: #e6c8ff; background: #3a2a55; padding: 2px 6px; border-radius: 4px; }
+  .trace .call { color: var(--call); }
+  .trace .result { color: var(--result); opacity: .85; }
+  .trace .subagent { font: bold 12.5px/1.45 system-ui, sans-serif; color: var(--sub); border-top: 1px dashed var(--sub); padding-top: 3px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 6px 14px; border-bottom: 1px solid var(--line);
+            font-size: 12px; color: var(--muted); }
+  .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; }
   #files { padding: 8px 14px; border-top: 1px solid var(--line); max-height: 28%; overflow: auto; font-size: 13px; }
   #files a { display: block; color: var(--accent); text-decoration: none; padding: 1px 0; }
   #files a:hover { text-decoration: underline; }
@@ -91,6 +108,16 @@
         </span>
         <button onclick="clearTrace()">Clear log</button>
       </span></h2>
+    <div class="legend">
+      <span><i style="background:#7cc4ff"></i>You</span>
+      <span><i style="background:#5fcf80"></i>Agent says</span>
+      <span><i style="background:#8a9bb0"></i>LLM call</span>
+      <span><i style="background:#c3a6ff"></i>LLM decision</span>
+      <span><i style="background:#e6c8ff"></i>Skill</span>
+      <span><i style="background:#ffcf6e"></i>Tool call</span>
+      <span><i style="background:#8fd0a0"></i>Tool result</span>
+      <span><i style="background:#f29ac0"></i>Sub-agent</span>
+    </div>
     <div class="scroll trace" id="trace"></div>
     <h2>Files created (click to open)</h2>
     <div id="files"></div>
@@ -175,26 +202,34 @@ let traceEvents = [], mode = "short";
 try { mode = localStorage.getItem("logMode") || "short"; } catch (e) {}   // remember the choice (optional)
 function setMode(m) { mode = m; try { localStorage.setItem("logMode", m); } catch (e) {} drawTrace(); }
 function clearTrace() { traceEvents = []; drawTrace(); }
+// Technical lines (what is sent to the LLM, its decision, its inner thoughts) appear only in Full mode.
+const FULL_ONLY = ["llm_request", "llm_reply", "thought"];
+// A label in front of the text tells who is speaking.
+const LABEL = {user: "YOU: ", assistant: "AGENT SAYS: ", ask: "AGENT ASKS YOU: ", error: "ERROR: "};
 function drawTrace() {
   $("mShort").classList.toggle("on", mode === "short"); $("mFull").classList.toggle("on", mode === "full");
   const box = $("trace"); box.innerHTML = "";
   for (const e of traceEvents) {
-    if (mode === "short" && e.kind === "step") continue;
+    if (mode === "short" && FULL_ONLY.includes(e.kind)) continue;
     const d = document.createElement("div"); d.className = e.kind;
-    d.style.marginLeft = (e.indent * 3) + "px"; d.textContent = mode === "full" ? e.full : e.text;
+    d.style.marginLeft = (e.indent * 3) + "px";
+    let text = mode === "full" ? e.full : e.text;
+    if (mode === "short" && text.length > 220 && LABEL[e.kind]) text = text.slice(0, 220) + " …";  // chat lines: short
+    d.textContent = (LABEL[e.kind] || "") + text.replace(/**/g, "");  // drop Markdown bold markers
     box.appendChild(d);
   }
   box.scrollTop = 1e9;
 }
-function addTrace(e) { traceEvents.push(e); drawTrace(); }
 async function poll() {
   try {
     const s = await (await fetch("/api/state?since=" + since)).json();
     for (const e of s.events) {
-      if (["user", "assistant", "ask", "error"].includes(e.kind)) addMsg(e.kind, e.text); else addTrace(e);
+      if (["user", "assistant", "ask", "error"].includes(e.kind)) addMsg(e.kind, e.text);
+      traceEvents.push(e);  // everything (chat AND inner events) goes into the log, in order
       if (e.kind === "result" && /wrote|saved/i.test(e.text)) loadFiles();
       since = e.i + 1;
     }
+    if (s.events.length) drawTrace();
     busy = s.busy; question = s.question;
     $("status").textContent = question ? "⏳ The agent is waiting for your answer…" : busy ? "⏳ The agent is working (each step takes a few seconds)…" : "";
     $("send").disabled = busy && !question;

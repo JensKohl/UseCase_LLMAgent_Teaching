@@ -45,7 +45,8 @@ SHORT_LIMIT = 200
 def trace(kind, text, indent="", verbose=False, full=None):
     """Report one event of the agent's work.
 
-    kind    : "step", "thought", "call", "result" or "subagent" (the web page colours them differently)
+    kind    : "llm_request", "llm_reply", "thought", "skill", "call", "result" or "subagent"
+              (the web page colours and styles each kind differently)
     text    : short one-line version
     full    : complete version (the web page has a Short/Full switch); defaults to `text`
     indent  : spaces in front, so sub-agent events appear nested
@@ -71,6 +72,11 @@ def execute_tool_call(call, messages, indent="", verbose=False):
         arguments = json.loads(call["function"].get("arguments") or "{}")
     except json.JSONDecodeError:
         arguments = {}  # the LLM wrote broken JSON: run the tool without arguments; its error message teaches the LLM
+
+    # Loading a skill is the most important "teaching moment", so it gets its own highlighted line.
+    if name == "load_skill":
+        skill_name = arguments.get("name", "?")
+        trace("skill", f"  SKILL LOADED: {skill_name}  (the agent reads this manual now)", indent, verbose)
 
     arguments_text = json.dumps(arguments, ensure_ascii=False)
     trace(
@@ -105,16 +111,30 @@ def run_loop(messages, tool_names=None, model=None, max_steps=MAX_STEPS, verbose
 
     for step in range(1, max_steps + 1):
         # 1. THINK: ask the LLM what to do next
+        characters = sum(len(str(m.get("content") or "")) for m in messages)
+        roles = " ".join(m["role"] for m in messages)
+        summary = f"{len(messages)} messages ({characters} characters), {len(schemas)} tools offered"
+        trace(
+            "llm_request",
+            f"[step {step}] asking the LLM: {summary}",
+            indent,
+            verbose,
+            full=f"[step {step}] asking the LLM with the WHOLE conversation again (it has no memory):\n"
+            f"  {summary}\n  message roles in order: {roles}",
+        )
         reply = llm.chat(messages, tools=schemas, model=model)
         usage = reply.pop("_usage", {})
         messages.append(reply)  # the LLM's answer becomes part of the memory
 
-        trace("step", f"[step {step}] tokens used: {usage.get('total_tokens', '?')}", indent, verbose)
-
         # 2. DECIDE: no tool requested -> this is the final answer, we are done
         tool_calls = reply.get("tool_calls") or []
+        tokens = usage.get("total_tokens", "?")
         if not tool_calls:
+            trace("llm_reply", f"[step {step}] LLM gave the final answer ({tokens} tokens): loop ends", indent, verbose)
             return reply.get("content") or ""
+
+        names = ", ".join(call["function"]["name"] for call in tool_calls)
+        trace("llm_reply", f"[step {step}] LLM wants to use: {names} ({tokens} tokens)", indent, verbose)
 
         # (Some models also write a short thought together with the tool request.)
         thought = reply.get("content")
