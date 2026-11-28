@@ -1,0 +1,176 @@
+"""
+ui.py  --  A SIMPLE WEBSITE FOR THE AGENT   (start:  uv run ui.py   then open http://localhost:8765)
+===========================================================================================
+
+The website is just a different "face" for the SAME agent: it calls agent.run_loop() exactly like the
+terminal version does. Left: the chat. Right: a live "agent trace" showing every tool call, every
+sub-agent hand-off and every file the agent created. Seeing the trace is the point: it makes the
+invisible loop visible.
+
+HOW A WEBSITE TALKS TO PYTHON (simplified)
+    Browser (index.html, JavaScript)  <--- HTTP requests --->  this file (Python's built-in http.server)
+      * every 0.7 s the page asks  GET /api/state?since=N  "what is new since event N?"
+      * when you click send it posts  POST /api/send
+      * the agent runs in a background thread, so the page stays responsive while it works.
+
+LLM: uses your .env. If there is no .env, it falls back to your Claude login (LLM_PROVIDER=claude-cli).
+SECURITY: the server only listens on your own computer (127.0.0.1) and only serves files inside data/.
+"""
+
+import json
+import mimetypes
+import os
+import sys
+import threading
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import agent
+import llm
+import subagents
+import tools
+
+PORT = 8765
+UI_DIR = os.path.join(tools.ROOT, "ui")
+
+
+# ---------------------------------------------------------------------------
+# THE SESSION: one conversation, shared by the page (single-user, local use)
+# ---------------------------------------------------------------------------
+class Session:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.reset()
+
+    def reset(self):
+        self.messages = [{"role": "system", "content": agent.build_system_prompt()}]
+        self.events = []          # everything the page should display, in order
+        self.busy = False
+        self.question = None      # a question the agent asked the student (ask_user tool)
+        self.answer = None
+        self.answer_ready = threading.Event()
+
+    def add(self, kind, text, indent=""):
+        with self.lock:
+            self.events.append({"i": len(self.events), "kind": kind, "text": text, "indent": len(indent)})
+
+    # --- called by the agent thread --------------------------------------------------------
+    def ask(self, question):
+        """Human-in-the-loop on the web: show the question, wait until the student answers."""
+        self.question, self.answer = question, None
+        self.answer_ready.clear()
+        self.add("ask", question)
+        self.answer_ready.wait()
+        self.question = None
+        return self.answer
+
+    def run_agent(self, text):
+        try:
+            self.messages.append({"role": "user", "content": text})
+            reply = agent.run_loop(self.messages, verbose=False)
+            self.add("assistant", reply)
+        except BaseException as e:  # SystemExit from llm.py also lands here: show it, don't die
+            self.add("error", f"{type(e).__name__}: {e}")
+        finally:
+            self.busy = False
+
+
+SESSION = Session()
+
+
+def trace_hook(kind, text, indent):
+    SESSION.add(kind, text.strip(), indent)
+
+
+# ---------------------------------------------------------------------------
+# THE WEB SERVER
+# ---------------------------------------------------------------------------
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):  # keep the terminal quiet
+        pass
+
+    def _send(self, body, content_type="application/json", status=200):
+        data = body if isinstance(body, bytes) else body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _json(self, obj, status=200):
+        self._send(json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8", status)
+
+    def do_GET(self):
+        url = urllib.parse.urlparse(self.path)
+        query = urllib.parse.parse_qs(url.query)
+
+        if url.path == "/":
+            with open(os.path.join(UI_DIR, "index.html"), "rb") as f:
+                self._send(f.read(), "text/html; charset=utf-8")
+        elif url.path == "/api/state":
+            since = int(query.get("since", ["0"])[0])
+            self._json({"events": SESSION.events[since:], "busy": SESSION.busy, "question": SESSION.question})
+        elif url.path == "/api/files":
+            found = []
+            for folder, _, names in os.walk(tools.DATA_DIR):
+                for n in sorted(names):
+                    found.append(os.path.relpath(os.path.join(folder, n), tools.DATA_DIR).replace("\\", "/"))
+            self._json(sorted(found))
+        elif url.path == "/api/file":  # view one file of data/ (sandboxed by tools.safe_path)
+            try:
+                full = tools.safe_path(query.get("path", [""])[0])
+                kind = mimetypes.guess_type(full)[0] or "text/plain"
+                with open(full, "rb") as f:
+                    body = f.read()
+                self._send(body, kind + ("; charset=utf-8" if kind.startswith("text") else ""))
+            except (ValueError, OSError) as e:
+                self._send(str(e), "text/plain", 404)
+        else:
+            self._send("not found", "text/plain", 404)
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        body = json.loads(self.rfile.read(length) or b"{}")
+        path = urllib.parse.urlparse(self.path).path
+
+        if path == "/api/send" and not SESSION.busy:
+            SESSION.busy = True
+            SESSION.add("user", body["text"])
+            threading.Thread(target=SESSION.run_agent, args=(body["text"],), daemon=True).start()
+            self._json({"ok": True})
+        elif path == "/api/answer" and SESSION.question:
+            SESSION.add("user", body["text"])
+            SESSION.answer = body["text"]
+            SESSION.answer_ready.set()
+            self._json({"ok": True})
+        elif path == "/api/reset" and not SESSION.busy:
+            SESSION.reset()
+            self._json({"ok": True})
+        else:
+            self._json({"ok": False, "error": "busy or unknown request"}, 409)
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf-8")
+    llm.load_env()
+    if not os.environ.get("LLM_BASE_URL") and not os.environ.get("LLM_PROVIDER"):
+        os.environ["LLM_PROVIDER"] = "claude-cli"   # no .env -> use the Claude login
+        os.environ.setdefault("LLM_MODEL", "sonnet")
+        print("No .env found: using your Claude login (LLM_PROVIDER=claude-cli).")
+
+    # Plug the web page into the agent: events from the loop -> page, questions -> page.
+    agent.TRACE_HOOK = trace_hook
+    tools.ASK_HANDLER = SESSION.ask
+    subagents.RUN_LOOP = agent.run_loop
+    SESSION.reset()
+
+    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)  # 127.0.0.1 = only this computer
+    print(f"Career Coach web page: http://localhost:{PORT}   (Ctrl+C to stop)")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

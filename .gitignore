@@ -1,0 +1,6 @@
+.env
+data/master_cv.md
+data/resume.md
+data/output/
+data/jobs/
+__pycache__/
