@@ -348,11 +348,44 @@ The model must support **tool calling**. Free tiers and model names change often
 6. **Multi-agent outlook:** several loops with different prompts and tools – an *orchestrator* with workers (what we have),
    a *pipeline* (writer → critic → rewriter) or *parallel specialists*. See [`docs/HOW_AGENTS_WORK.md`](docs/HOW_AGENTS_WORK.md).
 
-## 7. Known limits
+## 7. What is missing compared to a real-world agent – and why
 
+This project is a **teaching skeleton**: it has every *concept* of a production agent (loop, tools, skills, memory, sub-agent,
+guardrails, observability, evals), but not the *scale engineering* around them. We left things out on purpose – each extra feature
+costs code that a beginner must read before reaching the idea. What follows says what is missing and **why that is a sensible choice here**.
+
+### 7.1 Left out on purpose (and what production does instead)
+
+| Missing here | What real deployments do | Why we do not build it |
+|---|---|---|
+| **Context management** (trimming or summarising old messages) | compact old tool results, summarise earlier turns, search long-term memory | A typical request here uses 2,000 to 12,000 tokens; today's models accept 100,000 or more, so the limit is never reached. The log already shows the context size (message count and characters) and the token cost, so students *see* the effect. Summaries also cost an extra LLM call and can drop facts – risky for an agent that must not invent facts. **Rule of thumb for later:** add compaction when sessions regularly exceed about half the model's window. |
+| **Streaming** (words appear while generated) | stream tokens to the user | Needs a different, more complex HTTP code path; it improves comfort, not understanding. |
+| **Parallel tool calls and async code** | run independent tools at the same time | Sequential code is far easier to read and to debug; speed is not our goal. |
+| **Explicit planning** (to-do lists, re-planning) | plan first, track steps, re-plan after failures | Our skills already contain the plan as a numbered list; a planner would hide that in code. |
+| **Structured output schemas for answers** | force JSON, validate it, retry | We validate tool *inputs* (`validate_arguments`); validating free-text answers would add a lot of machinery. |
+| **Long-term memory with search (RAG)** | embed documents, retrieve the relevant ones | Needs an embedding model and a vector store; our files are small enough to read completely. |
+| **MCP (Model Context Protocol)** | plug in external tool servers by standard | Our tools are 20 lines of Python each – plain functions teach more than a protocol. |
+| **Multi-user, login, database, deployment** | accounts, per-user data, queues, rate limits, containers | The web page is single-user and local (`127.0.0.1`) by design; a shared server brings security topics that distract. |
+| **Tracing backend (OpenTelemetry)** | send spans to a dashboard (see `docs/HOW_AGENTS_WORK.md`, section 11) | `trace()` shows the same ideas in 15 lines and needs no installation. |
+| **Cost budgets and model routing** | stop at a spending limit, use cheap models for easy steps | We show tokens and time per request; the sub-agent can already use a cheaper model (`SUBAGENT_MODEL`). |
+| **LLM-as-judge evals, big eval suites, CI** | hundreds of cases, a second LLM grades answers, runs on every change | Costs money and adds a second source of errors; our evals use exact code checks (see 3.9). |
+
+### 7.2 Real limitations you should know about
+
+* **Guardrails are layered, not perfect.** The injection scan (`INJECTION_PATTERNS`) knows English phrases only; a German or cleverly
+  worded attack can pass. `verify_grounding` is plain string matching: it checks employers, skills and numbers in bullets, but not
+  degrees, dates or language levels. That is why the rule "always read the final resume yourself" stays.
+* **LLMs make mistakes and differ between runs.** Run the evals several times (`--runs 5`) before trusting a change.
+* **Error handling is simple:** a failed LLM call stops the request with a message; there is no automatic fallback to a second provider.
+* **The test mode** (`LLM_PROVIDER=claude-cli`) emulates tool calling through the prompt and is slower and less reliable than a real API.
 * LinkedIn, Indeed, Stepstone and Xing block automated access (and forbid it in their terms). Paste the job text instead.
-* LLMs make mistakes. Guardrails reduce, but do not remove, the risk of invented content.
 * Windows terminal: if umlauts look odd, run `chcp 65001` first.
+
+### 7.3 What we deliberately kept
+
+Zero dependencies, one idea per file, plain functions, Markdown skills, a visible log, and a real sub-agent. A production agent would
+replace parts of the simple solutions – but not the concepts. If you can explain each file of this project, you can read the architecture
+of any agent framework.
 
 ## 8. For teachers: code quality
 
